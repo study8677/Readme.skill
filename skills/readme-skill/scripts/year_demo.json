@@ -1,0 +1,17 @@
+{
+  "through": "2026-12-12",
+  "months": {
+    "01": {"active_days": 8, "sessions": 19, "commits": 11},
+    "02": {"active_days": 11, "sessions": 26, "commits": 14},
+    "03": {"active_days": 16, "sessions": 42, "commits": 38},
+    "04": {"active_days": 14, "sessions": 31, "commits": 27},
+    "05": {"active_days": 21, "sessions": 63, "commits": 42},
+    "06": {"active_days": 17, "sessions": 45, "commits": 36},
+    "07": {"active_days": 13, "sessions": 30, "commits": 25},
+    "08": {"active_days": 19, "sessions": 58, "commits": 31},
+    "09": {"active_days": 23, "sessions": 74, "commits": 46},
+    "10": {"active_days": 26, "sessions": 89, "commits": 52},
+    "11": {"active_days": 18, "sessions": 54, "commits": 30},
+    "12": {"active_days": 6, "sessions": 15, "commits": null}
+  }
+}

@@ -2,15 +2,15 @@
 
 # Readme.skill
 
-### 30 秒，把你和 AI 协作的一切，变成一张能发朋友圈的开发者名片。
+### 这一年，有多少天你和 AI 一起写代码？
 
-读取本地 Claude Code / Codex CLI / Kiro / Trae / Gemini Antigravity / Cursor 的真实使用数据，自动生成**对外可分享、默认脱敏**的 AI-Native 开发者画像 —— 一份长报告 + 一张竖屏海报。
+用年度海报展示新会话、活跃天数和逐月变化。也可以让 Claude Code 或 Codex 生成更详细的开发者画像。
 
 [![Stars](https://img.shields.io/github/stars/study8677/Readme.skill?style=flat-square&logo=github&color=yellow)](https://github.com/study8677/Readme.skill/stargazers)
 [![Forks](https://img.shields.io/github/forks/study8677/Readme.skill?style=flat-square&logo=github&color=blue)](https://github.com/study8677/Readme.skill/network/members)
 [![Issues](https://img.shields.io/github/issues/study8677/Readme.skill?style=flat-square&logo=github)](https://github.com/study8677/Readme.skill/issues)
 [![License](https://img.shields.io/github/license/study8677/Readme.skill?style=flat-square&color=green)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v2.5.3-purple?style=flat-square)](./.claude-plugin/plugin.json)
+[![Version](https://img.shields.io/badge/main-v2.6.0-purple?style=flat-square)](./.claude-plugin/plugin.json)
 [![Featured](https://img.shields.io/badge/Featured-阮一峰周刊%20%23395-red?style=flat-square)](https://www.ruanyifeng.com/blog/2026/05/weekly-issue-395.html)
 [![Linux Do](https://img.shields.io/badge/Community-Linux%20Do-orange?style=flat-square)](https://linux.do/)
 
@@ -20,16 +20,30 @@
 
 ---
 
+## 先看年报，无需提供任何个人记录
+
 <p align="center">
-  <a href="./examples/profile_20260528.md">
-    <img src="./examples/poster_20260528_zh.svg" width="540" alt="最新一次跑出的实测海报（脱敏）"/>
+  <a href="./examples/yearly/demo_year_20261212_zh.md">
+    <img src="./examples/yearly/demo_year_20261212_zh.png" width="385" alt="模拟年度回顾，192 个活跃日，546 次新会话，10 月有 26 个活跃日"/>
   </a>
 </p>
 
 <p align="center">
-  <em>↑ v2.5.1 在作者电脑上跑出的最新真实输出（148 天 · 22.21B token · 23.8× cache leverage · 2,217★ · 4 个 AI 工具并用）。</em><br/>
-  <em>点击图片查看完整 <a href="./examples/profile_20260528.md">中文 Markdown profile</a> · <a href="./examples/profile_20260528_en.md">English profile</a>。</em>
+  <a href="./examples/yearly/demo_year_20261212_zh.png">查看大图</a> ·
+  <a href="./examples/yearly/demo_year_20261212_zh.md">核对逐月数字</a> ·
+  <a href="./examples/yearly/README.md">生成我的年报</a> ·
+  <a href="./examples/profile_20260528.md">查看旧版完整画像</a>
 </p>
+
+这是一份**虚构样例**。12 月没有可用的提交数据，海报就把提交覆盖范围标为 11 个月。你可以在本仓库根目录用 Python 3.9+ 重现它，生成中英文 Markdown 和 SVG。无需安装插件、登录账号或提供会话。
+
+```sh
+python3 skills/readme-skill/scripts/year_report.py --demo
+```
+
+生成自己的年报有两条路。可以[提供月度数字](examples/yearly/README.md)，也可以显式指定已关闭的 Codex 数据库，仅按会话创建时间统计。年报工具不联网。分享前请复核时间范围和缺失月份。
+
+**升级提示**　[主分支插件清单](.claude-plugin/plugin.json)为 2.6.0。使用旧版或只装了 `SKILL.md` 时，请按下方步骤安装整个技能目录。[变更记录](CHANGELOG.md) · [GitHub Releases](https://github.com/study8677/Readme.skill/releases)
 
 ---
 
@@ -38,9 +52,9 @@
 - **一份长报告**（[示例](./examples/profile_20260515.md)）— 10 个维度叙事：AI-native 实践 / Cache leverage / Session 架构 / Token 经济学 / Evolution 曲线 / 项目领域 …
 - **月度 / 阶段报告** — 可以指定 `2026-05`、`2026-03 到 2026-05`、`最近30天`，看某个阶段 AI 编码带来的效果和变化。
 - **一张竖屏海报**（[示例 SVG](./examples/poster_20260515_zh.svg)）— 1080×1920，6 个英雄数字 + AI 自评金句 + 身份徽章 + 一键安装 CTA，社媒直发不丢人。
-- **完全本地完成**：除调用 `gh` 拉你自己的 GitHub 公开贡献外，**0 联网、0 上传、0 写盘到 `~/.claude`**。
+- **年报可离线生成**。完整画像可通过 `gh` 查询 GitHub，助手处理数据的方式取决于所用服务。
 - **默认匿名**：项目名变 「项目 A/B/C」，私有仓变 `Private Repo X`，API key / token / 邮箱按 OWASP 正则清洗。
-- **一句话触发**：装好后只要说「生成我的 AI 档案」，AI 自动跑完 9 个 Step。
+- **一句话预览**　安装后说「预览虚构年报」，不会触发完整画像的数据采集。
 
 ## 🎯 谁会想用
 
@@ -65,41 +79,30 @@
 
 Claude Code 自动发现 `skills/readme-skill/SKILL.md` 并挂载，无需手动 symlink。
 
-### 方式一：Clone + 软链（Codex CLI 或不想用 plugin 的用户）
+### 安装完整技能目录
 
-```bash
+首次安装先克隆仓库。下面两条安装路径任选其一。若已安装，请先检查已有目录，保留自行修改的文件。软链接指向本地克隆，更新该克隆后即可使用新版本。
+
+```sh
 git clone https://github.com/study8677/Readme.skill.git
 cd Readme.skill
 
-# Claude Code 用户
-mkdir -p ~/.claude/skills/readme-skill
-ln -sf "$(pwd)/skills/readme-skill/SKILL.md" ~/.claude/skills/readme-skill/SKILL.md
+# Claude Code
+mkdir -p ~/.claude/skills
+test -e ~/.claude/skills/readme-skill || ln -s "$PWD/skills/readme-skill" ~/.claude/skills/readme-skill
 
-# Codex CLI 用户
-mkdir -p ~/.codex/skills/readme-skill
-ln -sf "$(pwd)/skills/readme-skill/SKILL.md" ~/.codex/skills/readme-skill/SKILL.md
+# Codex
+mkdir -p ~/.codex/skills
+test -e ~/.codex/skills/readme-skill || ln -s "$PWD/skills/readme-skill" ~/.codex/skills/readme-skill
 ```
 
-<details>
-<summary>方式二、方式三（直接复制 / curl 一行装）</summary>
-
-```bash
-# 方式二：直接复制
-git clone https://github.com/study8677/Readme.skill.git
-mkdir -p ~/.claude/skills/readme-skill
-cp Readme.skill/skills/readme-skill/SKILL.md ~/.claude/skills/readme-skill/
-# Codex 同理：mkdir -p ~/.codex/skills/readme-skill && cp ... ~/.codex/skills/readme-skill/
-
-# 方式三：一行 curl
-mkdir -p ~/.claude/skills/readme-skill && curl -fsSL https://raw.githubusercontent.com/study8677/Readme.skill/main/skills/readme-skill/SKILL.md -o ~/.claude/skills/readme-skill/SKILL.md
-# Codex: 把 ~/.claude 替换为 ~/.codex
-```
-
-</details>
+已安装单文件版时，可将仓库的 `skills/readme-skill/scripts/` 复制到原有 `SKILL.md` 旁，并更新 `SKILL.md`。只体验年报时，直接在克隆目录运行上面的演示命令即可。
 
 ## 🎬 怎么用
 
-安装后在 Claude Code 或 Codex 的对话里说出以下任一句即可触发：
+**年报**　说「预览虚构年报」或「用我提供的 output/months.json 生成 AI 编程年报」。
+
+**完整画像或月报**　以下请求会用到更广的数据源。
 
 - 「生成我的 AI 档案」
 - 「做一份 AI-native README」
@@ -187,7 +190,7 @@ chromium --headless --screenshot=poster.png --window-size=1080,1920 output/poste
 
 | 项目 | 数据来源 | 输出 | 隐私 | 重点 |
 | --- | --- | --- | --- | --- |
-| **Readme.skill** | 本地 Claude/Codex 对话 + GitHub + git log | 长报告 + 海报 | 全本地 / 默认脱敏 | **AI 协作深度** |
+| **Readme.skill** | 本地 Claude/Codex 对话 + GitHub + git log | 长报告 + 海报 | 按模式选择来源 / 默认脱敏 | **AI 协作深度** |
 | WakaTime | IDE 插件实时上报 | 网页 dashboard | 上传服务器 | 编程时长 |
 | github-readme-stats | GitHub API | profile 卡片 | 公开数据 | 贡献量 |
 | GitHub Skyline | GitHub 贡献日历 | 3D 模型 | 公开数据 | 视觉炫 |
@@ -196,7 +199,7 @@ chromium --headless --screenshot=poster.png --window-size=1080,1920 output/poste
 
 ## 🛡️ 隐私承诺
 
-- 全部数据采集发生在**本机**，除 `gh` 调用 GitHub 自身外不联网
+- 年报渲染器只读取指定的汇总文件或 Codex 时间列。完整画像会检查本机资料，并可通过 `gh` 查询 GitHub。如果由 AI 代理操作，助手使用的模型服务还可能处理工具输出。
 - 对话正文（`message.content`）可被读取以增强关键词、协作风格、Session 架构分析，**但原文不会写进报告**
 - 默认对项目名、私有仓库做匿名映射；按 OWASP-style 正则清洗 API key / token / webhook / 邮箱
 - skill 不会修改 `~/.claude` 或 `~/.codex` 下任何文件（SQLite 用 `mode=ro&immutable=1` 打开）
@@ -204,9 +207,9 @@ chromium --headless --screenshot=poster.png --window-size=1080,1920 output/poste
 
 ## 🗺️ Roadmap
 
-- **v2.5.2（已发布）** — ✅ 月度 / 时间范围报告（[#3](https://github.com/study8677/Readme.skill/issues/3)）：支持 `2026-05`、日期区间、最近 N 天，所有可过滤数据按统一窗口统计。
-- **v2.5（已发布）** — ✅ Kiro (AWS) / Trae (ByteDance) / Antigravity 适配（[#2](https://github.com/study8677/Readme.skill/issues/2)），后续 v2.5.1 加入 Cursor，现已支持 6 个 AI 编程工具；Weekly Recap 模式与首页 Community Gallery 持续迭代
-- **v2.6** — `--diff` 跟上次生成的报告做快照对比；里程碑徽章（BILLION CLUB / 10K STARS）
+- **月报（已合入 main）** — ✅ 月度 / 时间范围报告（[#3](https://github.com/study8677/Readme.skill/issues/3)）：支持 `2026-05`、日期区间、最近 N 天，所有可过滤数据按统一窗口统计。
+- **v2.5 系列** — ✅ Kiro (AWS) / Trae (ByteDance) / Antigravity 适配（[#2](https://github.com/study8677/Readme.skill/issues/2)），后续 v2.5.1 加入 Cursor，现已支持 6 个 AI 编程工具；Weekly Recap 模式与首页 Community Gallery 持续迭代
+- **后续计划** — `--diff` 跟上次生成的报告做快照对比；里程碑徽章（BILLION CLUB / 10K STARS）
 - **v3.0** — 让 skill 自己学：根据用户反馈调整叙事 tone
 
 想看哪个先做？[去 Issue 投票](https://github.com/study8677/Readme.skill/issues) 或者 [开 Discussion](https://github.com/study8677/Readme.skill/discussions)。
@@ -223,7 +226,7 @@ chromium --headless --screenshot=poster.png --window-size=1080,1920 output/poste
 <details>
 <summary><b>会上传我的对话记录吗？</b></summary>
 
-不会。整个 skill 是**只读 + 本地**：除了 `gh` 调用 GitHub 自身（你已经登录的账号），不发任何网络请求。SQLite 都用 `mode=ro&immutable=1` 打开，物理上不可写。
+独立运行年报脚本无需联网，也不读取对话正文。完整画像可能分析对话内容，AI 代理的网络与留存行为取决于你的服务配置。若只想预览，请用 `--demo`。
 
 </details>
 
@@ -256,9 +259,9 @@ chromium --headless --screenshot=poster.png --window-size=1080,1920 output/poste
 </details>
 
 <details>
-<summary><b>为啥要做成 skill 而不是 Python 脚本？</b></summary>
+<summary><b>年报脚本和完整画像分别做什么？</b></summary>
 
-因为脚本会僵化。Skill = 给 AI 的指令集 —— AI 会按当前数据动态权衡叙事重心，写出每次都不一样、但都贴合真实数据的报告。如果换成 Python，输出永远是套模板。详见 [SKILL.md 设计理念](./skills/readme-skill/SKILL.md)。
+年报脚本按固定口径生成可复核的月度表格和海报。完整画像由 AI 助手结合授权数据解释工作节奏和协作习惯。详见 [技能说明](./skills/readme-skill/SKILL.md)。
 
 </details>
 

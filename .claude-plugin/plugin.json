@@ -1,7 +1,7 @@
 {
   "name": "readme-skill",
-  "description": "Generate an AI-Native developer profile or monthly/time-window report from local Claude Code + Codex CLI + Kiro (AWS) + Trae (ByteDance) + Gemini Antigravity (Google) + Cursor composer metadata, GitHub contributions, and git log. Local-only, read-only, anonymized by default.",
-  "version": "2.5.3",
+  "description": "Create annual AI coding recaps from monthly counts or Codex timestamps, plus developer profiles and monthly reports for Claude Code, Codex, Kiro, Trae, Antigravity and Cursor. Includes an offline synthetic demo.",
+  "version": "2.6.0",
   "author": {
     "name": "JingWen Fan",
     "url": "https://github.com/study8677"

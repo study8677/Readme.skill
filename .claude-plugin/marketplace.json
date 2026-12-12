@@ -8,7 +8,7 @@
     {
       "name": "readme-skill",
       "source": "./",
-      "description": "AI-Native developer profile and monthly report generator: Claude Code + Codex CLI + Kiro + Trae + Antigravity + Cursor composer metadata (local-only, anonymized)."
+      "description": "Annual coding recap, developer profile and monthly reports. Try an offline demo or use aggregate counts for shareable Markdown and SVG."
     }
   ]
 }

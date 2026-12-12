@@ -11,12 +11,56 @@ description: >
   "分析 2026-05 的 AI 使用" / "build my AI usage profile" /
   "build my monthly AI coding report" / "analyze my AI usage for May 2026" /
   "summarize my Claude / Codex / Kiro / Trae / Antigravity / Cursor history" /
-  "生成开发者画像".
-  全程本地、只读、默认匿名、不上传任何数据。
+  "生成开发者画像" / "生成 AI 编程年报" / "预览虚构年报" /
+  "show a synthetic demo" / "build my AI coding year in review".
+  年报只用汇总数据或获准的会话创建时间，完整画像使用更多数据源。
 license: MIT
 ---
 
 # Readme.skill — AI-Native 开发者档案生成器
+
+## 先选择报告范围 / Choose the scope before accessing data
+
+**年报、年度回顾、year in review、annual report、synthetic demo** 只执行本节，完成后结束。
+For an annual report or demo, use this section only. Do not run the full profile workflow,
+query GitHub, inspect conversation bodies, titles, project paths, settings or logs, or
+run any of the full-profile data discovery commands below. Use the bundled Python 3.9+
+renderer relative to this SKILL.md. Resolve the skill file's symlink first if needed.
+Write into the requested output directory or the current project's `output/`. Keep
+the installed skill and personal data directories unchanged.
+
+1. **Demo / 仅看示例**. Run `python3 <skill-dir>/scripts/year_report.py --demo`.
+   This uses fictional counts only. Keep the synthetic labels visible. Never substitute
+   demo numbers for missing personal data.
+2. **Monthly counts / 已有月度汇总**. If the user supplied a file, pass it via
+   `--input <counts.json>`. Match [the fixture](scripts/year_demo.json) using only
+   `through` (inclusive local date) and `months`. Each two-digit month maps to
+   `active_days` (unique local start dates), `sessions` (starts), `commits`
+   (independent local Git count). Use null for unavailable fields and skip months
+   without records. Never add per-tool day counts where dates may overlap.
+3. **Codex 纯时间统计 / Codex timestamps only**. If the user chose Codex and
+   authorized that local database as the source, use
+   `python3 <skill-dir>/scripts/year_report.py --codex-db <closed-database> --year <YYYY>`.
+   Use a cleanly closed database. Never remove a journal, force a checkpoint or copy
+   conversation files. The renderer reads only integer Unix creation times from
+   `threads.created_at` and counts distinct local dates and stored threads. Those
+   threads can include automation. It does not read commit history.
+4. **No source selected**. Ask which of the above sources to use if none is specified.
+   If the renderer or sample is missing from a single-file installation, point to
+   the [full package](https://github.com/study8677/Readme.skill/tree/main/skills/readme-skill).
+   If the database is unavailable, report that and offer the monthly counts format.
+   Never broaden access to recover from an error.
+
+Use one source per run. The window is January 1 through the stated cutoff in local
+time. A past Codex year runs through December 31, the current year through today.
+For a JSON file, verify that `through` matches the requested year. Label any partial
+period and any missing months. Never extrapolate. Annual mode uses its own output
+names and layout. Append `--lang zh` or `--lang en` as requested, `--lang both` for
+both languages and `--no-poster` for Markdown only. Choose a fresh `--out` directory
+if an output exists. Return actual generated paths and mention the source, inclusive
+cutoff, activity counts and coverage. Review for privacy before sharing. Stop here.
+
+## 完整画像与月报 / Full profiles and monthly reports
 
 You (the AI agent invoking this skill) will read local Claude Code + Codex CLI
 + Kiro (AWS) + Trae (ByteDance) + Gemini Antigravity (Google) + Cursor data,
@@ -26,7 +70,7 @@ by default; English when the user asks in English or explicitly requests
 English). The profile and poster can cover the default history view or an
 explicit month / date range. **You do all of the work** — read the files with
 `Read`, query sqlite via `Bash`, synthesize the prose yourself, then write and
-validate the SVG. Do **not** write helper scripts; the skill is the recipe.
+validate the SVG. For this full profile, follow the steps below without writing new collection scripts.
 
 > 支持的 6 个 AI 编程工具（任一缺失都自动降级跳过）：
 > 1. **Claude Code** (`~/.claude/`) — Step 2
@@ -44,7 +88,7 @@ validate the SVG. Do **not** write helper scripts; the skill is the recipe.
 ## Step 1 — 准备
 
 ```bash
-cd <repo-with-this-skill>   # e.g. ~/Projects/Readme.skill
+# Stay in the requested output workspace. Do not write into a personal skills directory.
 mkdir -p output
 DATE=$(date +%Y%m%d)
 ```
@@ -1504,11 +1548,11 @@ xhigh **<n>**（**<%>**）· high **<n>** · medium **<n>** · low **<n>**
 
 ## 📊 数据来源 & 隐私承诺
 
-- 数据 100% 本地：`~/.claude/*` + 项目 `.claude/plans`（如配置）+ `~/.codex/*`
+- 本次使用的数据源（只列实际读取的类别）：`~/.claude/*` + 项目 `.claude/plans`（如配置）+ `~/.codex/*`
   + `~/.kiro/*` + `~/.local/share/kiro-cli/*` + `~/Library/Application Support/Trae/*`
   + `~/Library/Application Support/Cursor/*` + `~/.gemini/antigravity/brain/*`
   + 项目 `.kiro/`、`.trae/`、`.cursor/`、`.cursorrules` + 本地 `git log`
-  + GitHub via `gh`
+  + 经 `gh` 联网查询的 GitHub 数据（如使用）
 - Claude plans 同时覆盖默认 `~/.claude/plans` 与 settings 中解析出的 `plansDirectory`
 - Kiro / Trae / Antigravity / Cursor 数据自动检测，未安装的工具静默跳过；
   Trae token 由 ByteDance 云端 API 持有、Cursor token 由 Anysphere 云端
@@ -1807,7 +1851,7 @@ XML 结构，除非样板结构无法表达当前数据。
 - Antigravity 只允许读取 `~/.gemini/antigravity/brain/*` 下的 metadata 与
   markdown 文本；不要读取 screenshots、pbtxt annotations、`~/.config/Antigravity`
   cache，且不要 OCR 图片
-- **永远不要** 写脚本替代本指令；本 skill 的本质就是让 agent 自己读、自己算、自己写
+- 完整画像按上述流程操作。只有年报模式使用随附的汇总工具，禁止临时编写脚本收集对话。
 - 指定小时间窗口时，再识别风险会变高：分享版仍然不要输出原始 prompt、
   commit subject、绝对路径、私有仓名、唯一请求 ID 或可反查的精确业务细节。
   GitHub repo stars / language 是当前仓库属性，不是历史窗口属性；如果展示它们，

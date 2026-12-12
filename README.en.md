@@ -2,15 +2,15 @@
 
 # Readme.skill
 
-### Turn your local AI coding history into a shareable developer card — in 30 seconds.
+### How many days did you start an AI coding session this year?
 
-Reads your real Claude Code / Codex CLI / Kiro (AWS) / Trae (ByteDance) / Gemini Antigravity (Google) / Cursor usage data, generates a **shareable, redacted-by-default AI-Native developer profile** — a long-form report **and** a vertical poster you can post anywhere.
+Make a year-in-review poster with monthly activity, or ask Claude Code or Codex for a deeper developer profile.
 
 [![Stars](https://img.shields.io/github/stars/study8677/Readme.skill?style=flat-square&logo=github&color=yellow)](https://github.com/study8677/Readme.skill/stargazers)
 [![Forks](https://img.shields.io/github/forks/study8677/Readme.skill?style=flat-square&logo=github&color=blue)](https://github.com/study8677/Readme.skill/network/members)
 [![Issues](https://img.shields.io/github/issues/study8677/Readme.skill?style=flat-square&logo=github)](https://github.com/study8677/Readme.skill/issues)
 [![License](https://img.shields.io/github/license/study8677/Readme.skill?style=flat-square&color=green)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v2.5.3-purple?style=flat-square)](./.claude-plugin/plugin.json)
+[![Version](https://img.shields.io/badge/main-v2.6.0-purple?style=flat-square)](./.claude-plugin/plugin.json)
 [![Featured](https://img.shields.io/badge/Featured-Ruan%20Yifeng%20Weekly%20%23395-red?style=flat-square)](https://www.ruanyifeng.com/blog/2026/05/weekly-issue-395.html)
 [![Linux Do](https://img.shields.io/badge/Community-Linux%20Do-orange?style=flat-square)](https://linux.do/)
 
@@ -20,16 +20,30 @@ Reads your real Claude Code / Codex CLI / Kiro (AWS) / Trae (ByteDance) / Gemini
 
 ---
 
+## Preview a year in review without sharing personal records
+
 <p align="center">
-  <a href="./examples/profile_20260528_en.md">
-    <img src="./examples/poster_20260528_en.svg" width="540" alt="Latest real run (anonymized)"/>
+  <a href="./examples/yearly/demo_year_20261212_en.md">
+    <img src="./examples/yearly/demo_year_20261212_en.png" width="385" alt="Synthetic recap with 192 active days, 546 session starts and a peak of 26 days in October"/>
   </a>
 </p>
 
 <p align="center">
-  <em>↑ Latest real run on the author's machine, v2.5.1 (148 days · 22.21B tokens · 23.8× cache leverage · 2,217★ · 4 AI tools in parallel).</em><br/>
-  <em>Click for the full <a href="./examples/profile_20260528_en.md">English profile</a> · <a href="./examples/profile_20260528.md">中文版</a>.</em>
+  <a href="./examples/yearly/demo_year_20261212_en.png">Full poster</a> ·
+  <a href="./examples/yearly/demo_year_20261212_en.md">Check each month</a> ·
+  <a href="./examples/yearly/README.en.md">Make your own</a> ·
+  <a href="./examples/profile_20260528_en.md">Earlier full profile</a>
 </p>
+
+This **synthetic example** omits December commit data, so the poster reports 11 months of commit coverage. Reproduce the Chinese and English Markdown and SVG files with Python 3.9+ from this repository. No plugin, login or session data required.
+
+```sh
+python3 skills/readme-skill/scripts/year_report.py --demo
+```
+
+For your own annual report, [supply monthly totals](examples/yearly/README.en.md) or point the tool at a closed Codex database to count thread creation times only. The annual renderer runs offline. Check the date range and coverage before sharing.
+
+**Upgrading**　The [main branch plugin manifest](.claude-plugin/plugin.json) is at 2.6.0. For older versions or a standalone `SKILL.md`, install the entire skill folder using the steps below. [Changes](CHANGELOG.md) · [GitHub Releases](https://github.com/study8677/Readme.skill/releases)
 
 ---
 
@@ -38,7 +52,7 @@ Reads your real Claude Code / Codex CLI / Kiro (AWS) / Trae (ByteDance) / Gemini
 - **A long-form report** ([sample](./examples/profile_20260515_en.md)) — 10 dimensions, narrative-driven: AI-native practice / Cache leverage / Session architecture / Token economics / Evolution curve / Project domains …
 - **Monthly / time-window reports** — scope the analysis to `2026-05`, `2026-03 to 2026-05`, or `last 30 days` to see what changed during a specific AI-coding stage.
 - **A vertical poster** ([sample SVG](./examples/poster_20260515_en.svg)) — 1080×1920, six hero numbers + AI-written verdict line + identity badges + one-line install CTA. Post it to X / LinkedIn / Mastodon as-is.
-- **100% local**: zero network calls except `gh` (your own GitHub). Zero uploads. Zero writes to `~/.claude` or `~/.codex`.
+- **Offline annual renderer**. The full profile can query GitHub via `gh`. Your assistant’s own data settings apply.
 - **Redacted by default**: project names become "Project A/B/C", private repos become `Private Repo X`, API keys / tokens / emails scrubbed via OWASP-style regex.
 - **One-line trigger**: install once, say "build my AI usage profile" — the agent runs nine steps and hands you both files.
 
@@ -65,41 +79,30 @@ Inside Claude Code:
 
 Claude Code auto-discovers `skills/readme-skill/SKILL.md` and mounts it. No manual symlinking.
 
-### Option 1: Clone + symlink (Codex CLI users, or skipping plugins)
+### Install the full skill folder
 
-```bash
+For a first install, clone the repository and choose the path for your assistant. Check for customizations before updating an existing installation. The links use the files in your clone, including future updates.
+
+```sh
 git clone https://github.com/study8677/Readme.skill.git
 cd Readme.skill
 
 # Claude Code
-mkdir -p ~/.claude/skills/readme-skill
-ln -sf "$(pwd)/skills/readme-skill/SKILL.md" ~/.claude/skills/readme-skill/SKILL.md
+mkdir -p ~/.claude/skills
+test -e ~/.claude/skills/readme-skill || ln -s "$PWD/skills/readme-skill" ~/.claude/skills/readme-skill
 
-# Codex CLI
-mkdir -p ~/.codex/skills/readme-skill
-ln -sf "$(pwd)/skills/readme-skill/SKILL.md" ~/.codex/skills/readme-skill/SKILL.md
+# Codex
+mkdir -p ~/.codex/skills
+test -e ~/.codex/skills/readme-skill || ln -s "$PWD/skills/readme-skill" ~/.codex/skills/readme-skill
 ```
 
-<details>
-<summary>Option 2, Option 3 (direct copy / one-line curl)</summary>
-
-```bash
-# Option 2: direct copy
-git clone https://github.com/study8677/Readme.skill.git
-mkdir -p ~/.claude/skills/readme-skill
-cp Readme.skill/skills/readme-skill/SKILL.md ~/.claude/skills/readme-skill/
-# Codex: mkdir -p ~/.codex/skills/readme-skill && cp ... ~/.codex/skills/readme-skill/
-
-# Option 3: one-line curl
-mkdir -p ~/.claude/skills/readme-skill && curl -fsSL https://raw.githubusercontent.com/study8677/Readme.skill/main/skills/readme-skill/SKILL.md -o ~/.claude/skills/readme-skill/SKILL.md
-# Codex: replace ~/.claude with ~/.codex
-```
-
-</details>
+To upgrade a single-file install, copy the bundled `scripts/` beside your existing skill file and update `SKILL.md`. The standalone demo can also run directly from the clone.
 
 ## 🎬 Use it
 
-In Claude Code or Codex, say any of:
+**Annual recap**　Say “Show a synthetic demo” or “Build my AI coding year in review using output/months.json.”
+
+**Full profiles and monthly reports**　These requests use broader data sources.
 
 - "build my AI usage profile"
 - "summarize my Claude / Codex history"
@@ -186,7 +189,7 @@ chromium --headless --screenshot=poster.png --window-size=1080,1920 output/poste
 
 | Project | Data source | Output | Privacy | Focus |
 | --- | --- | --- | --- | --- |
-| **Readme.skill** | Local Claude/Codex chats + GitHub + git log | Long report + poster | Fully local / redacted by default | **AI collaboration depth** |
+| **Readme.skill** | Local Claude/Codex chats + GitHub + git log | Long report + poster | Source controls / default redaction | **AI collaboration depth** |
 | WakaTime | IDE plugin, live upload | Web dashboard | Uploaded | Coding hours |
 | github-readme-stats | GitHub API | Profile card | Public only | Contribution count |
 | GitHub Skyline | GitHub contribution calendar | 3D model | Public only | Visual flex |
@@ -195,7 +198,7 @@ In short: **other tools measure "how much code you wrote", Readme.skill measures
 
 ## 🛡️ Privacy commitment
 
-- All collection happens **locally**. No network calls except `gh` (your authenticated GitHub).
+- The annual renderer uses only the selected counts or Codex timestamps. The full profile inspects local sources and can query GitHub through `gh`. An AI assistant may send tool results to its model provider.
 - Conversation bodies (`message.content`) are read for keyword / collaboration-style / session-architecture signal — **raw text never enters the report**.
 - Default mode anonymizes project paths and private-repo names. OWASP-style regex scrubs API keys / tokens / webhooks / emails.
 - The skill never modifies anything under `~/.claude` or `~/.codex` (SQLite opened with `mode=ro&immutable=1` — physically read-only).
@@ -203,9 +206,9 @@ In short: **other tools measure "how much code you wrote", Readme.skill measures
 
 ## 🗺️ Roadmap
 
-- **v2.5.2 (shipped)** — ✅ Monthly / time-window reports ([#3](https://github.com/study8677/Readme.skill/issues/3)): supports `2026-05`, explicit date ranges, and last-N-days windows with unified filtering across all filterable sources.
-- **v2.5 (shipped)** — ✅ Kiro (AWS) / Trae (ByteDance) / Antigravity support ([#2](https://github.com/study8677/Readme.skill/issues/2)); Cursor followed in v2.5.1, so 6 AI coding tools are now covered. Weekly Recap mode and Community Gallery still rolling out
-- **v2.6** — `--diff` mode for comparing against the last generated report snapshot; milestone badges (BILLION CLUB / 10K STARS)
+- **Monthly reports on main** — ✅ Monthly / time-window reports ([#3](https://github.com/study8677/Readme.skill/issues/3)): supports `2026-05`, explicit date ranges, and last-N-days windows with unified filtering across all filterable sources.
+- **v2.5 series** — ✅ Kiro (AWS) / Trae (ByteDance) / Antigravity support ([#2](https://github.com/study8677/Readme.skill/issues/2)); Cursor followed in v2.5.1, so 6 AI coding tools are now covered. Weekly Recap mode and Community Gallery still rolling out
+- **Planned** — `--diff` mode for comparing against the last generated report snapshot; milestone badges (BILLION CLUB / 10K STARS)
 - **v3.0** — Self-learning skill: tunes narrative tone from user feedback
 
 Want one of these sooner? [Vote in Issues](https://github.com/study8677/Readme.skill/issues) or [open a Discussion](https://github.com/study8677/Readme.skill/discussions).
@@ -222,7 +225,7 @@ Want one of these sooner? [Vote in Issues](https://github.com/study8677/Readme.s
 <details>
 <summary><b>Will it upload my chats anywhere?</b></summary>
 
-No. The whole skill is **read-only + local**. The only network call is `gh` hitting GitHub on your behalf (with your already-logged-in token). SQLite is opened with `mode=ro&immutable=1` — physically unwritable.
+The standalone annual renderer works offline and skips message content. A full profile may analyze messages through your AI assistant, whose processing and retention settings apply. Use `--demo` to preview without personal data.
 
 </details>
 
@@ -255,9 +258,9 @@ Usually 2–5 minutes. Most of it is `gh api graphql` (GitHub) + jq aggregation 
 </details>
 
 <details>
-<summary><b>Why a skill and not a Python script?</b></summary>
+<summary><b>What does the annual script do?</b></summary>
 
-Because scripts ossify. A skill is **an instruction set for an AI** — the AI re-weights the narrative based on this run's actual data, so every output is different but always grounded. A Python script would produce template-shaped reports forever. See [SKILL.md design philosophy](./skills/readme-skill/SKILL.md).
+The annual renderer creates a reproducible monthly table and poster. The full profile uses your assistant to interpret working patterns from authorized sources. See the [skill guide](./skills/readme-skill/SKILL.md).
 
 </details>
 

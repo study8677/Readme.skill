@@ -1,0 +1,224 @@
+"""Regression checks with synthetic counts and temporary SQLite fixtures only."""
+
+import io
+import json
+import re
+import sqlite3
+import struct
+import sys
+import tempfile
+import unittest
+from contextlib import closing, redirect_stderr, redirect_stdout
+from datetime import date, datetime
+from pathlib import Path
+from unittest.mock import patch
+from xml.etree import ElementTree
+
+ROOT = Path(__file__).resolve().parents[1]
+SAMPLES = ROOT / "examples/yearly"
+sys.path.insert(0, str(ROOT / "skills/readme-skill/scripts"))
+import year_report as report  # noqa: E402
+
+
+def counts(days=1, sessions=2, commits=None):
+    return {"active_days": days, "sessions": sessions, "commits": commits}
+
+
+def monthly(months, through="2024-02-29"):
+    return json.dumps({"through": through, "months": months})
+
+
+class YearReportTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.out = self.directory / "out"
+
+    def run_cli(self, *args):
+        with redirect_stdout(io.StringIO()):
+            report.main([*args, "--out", str(self.out)])
+
+    def make_db(self, times):
+        path = self.directory / "synthetic #1.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE threads(created_at INTEGER, title TEXT, first_user_message TEXT)")
+            db.executemany(
+                "INSERT INTO threads VALUES (?, 'SYNTHETIC-TITLE', 'MESSAGE-CANARY')", [(t,) for t in times]
+            )
+            db.commit()
+        return path
+
+    def test_demo_runs_without_database_or_network_and_matches_published_outputs(self):
+        with (
+            patch("sqlite3.connect", side_effect=AssertionError),
+            patch("socket.socket", side_effect=AssertionError),
+        ):
+            self.run_cli("--demo")
+        self.assertEqual(len(list(self.out.iterdir())), 4)
+        for path in self.out.iterdir():
+            with self.subTest(file=path.name):
+                self.assertEqual(path.read_bytes(), (SAMPLES / path.name).read_bytes())
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("模拟数据" if "_zh" in path.name else "synthetic demo", text.lower())
+                for value in ("192", "546", "352", "2026-12-12"):
+                    self.assertIn(value, text)
+                if path.suffix == ".svg":
+                    svg = ElementTree.fromstring(text)
+                    self.assertEqual(svg.attrib["viewBox"], "0 0 1080 1920")
+                    for node in svg.iter():
+                        self.assertIn(node.tag.split("}")[-1], ("svg", "title", "desc", "rect", "text", "g"))
+                        self.assertFalse(any(attr.endswith("href") for attr in node.attrib))
+                    blocks = [
+                        node
+                        for node in svg.iter()
+                        if node.get("width") == "60" and node.get("fill") in ("#D4FD72", "#95ADFF")
+                    ]
+                    self.assertEqual(len(blocks), 192)
+                    png = (SAMPLES / path.with_suffix(".png").name).read_bytes()
+                    self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+                    self.assertEqual(struct.unpack(">II", png[16:24]), (1080, 1920))
+
+    def test_partial_coverage_keeps_missing_data_distinct_from_zero(self):
+        through, rows = report.parse(monthly({"01": counts(0, 0, 0), "03": counts(2, 3)}, "2024-03-02"))
+        self.assertEqual(report.stats(rows, "active_days"), (2, 2))
+        self.assertEqual(report.stats(rows, "commits"), (0, 1))
+        text = report.markdown(through, rows, False, False)
+        self.assertIn("| 2024-01 | 0 | 0 | 0 |", text)
+        self.assertIn("| 2024-02 | — | — | — |", text)
+        self.assertIn("| 2024-03 | 2 | 3 | — |", text)
+        self.assertIn("1.50", text)
+
+    def test_ratio_uses_only_paired_months(self):
+        through, rows = report.parse(monthly({"01": counts(4, None), "02": counts(2, 8)}))
+        self.assertIn("4.00", report.markdown(through, rows, False, False))
+        self.assertEqual(report.stats(rows, "commits"), (None, 0))
+
+    def test_calendar_and_counter_validation(self):
+        report.parse(monthly({"02": counts(29, 29)}))
+        for raw in (
+            monthly({"02": counts(29, 29)}, "2025-02-28"),
+            monthly({"02": counts(2, 2)}, "2024-02-01"),
+            monthly({"03": counts()}),
+            monthly({"01": counts(2, 1)}),
+            monthly({"01": counts(0, 1)}),
+            monthly({"01": counts(None, None)}),
+            monthly({"01": counts(1, False)}),
+            monthly({"01": counts(commits=-1)}),
+            monthly({"01": counts(commits=2.5)}),
+            monthly({"01": counts()}, "2024-02-30"),
+            monthly({"01": counts()}, "2024-02-29").replace('"months":', '"months": {}, "months":'),
+        ):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                report.parse(raw)
+        with self.assertRaises(ValueError):
+            report.parse(monthly({"02": counts()}), today=date(2024, 2, 28))
+
+    def test_unexpected_personal_fields_are_rejected_without_echo(self):
+        for row in (dict(counts(), title="PRIVATE-CANARY"), counts(commits="PRIVATE-CANARY")):
+            source = self.directory / "input.json"
+            source.write_text(monthly({"01": row}), encoding="utf-8")
+            error = io.StringIO()
+            with redirect_stderr(error), self.assertRaises(SystemExit):
+                self.run_cli("--input", str(source))
+            self.assertNotIn("PRIVATE-CANARY", error.getvalue())
+            self.assertFalse(self.out.exists())
+
+    def test_single_language_markdown_only(self):
+        source = self.directory / "input.json"
+        source.write_text(monthly({"01": counts()}), encoding="utf-8")
+        self.run_cli("--input", str(source), "--lang", "en", "--no-poster")
+        self.assertEqual([path.name for path in self.out.iterdir()], ["year_20240229_en.md"])
+
+    def test_existing_file_stops_all_writes(self):
+        self.out.mkdir()
+        target = self.out / "demo_year_20261212_en.svg"
+        target.write_text("keep this", encoding="utf-8")
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_cli("--demo")
+        self.assertEqual(list(self.out.iterdir()), [target])
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep this")
+
+    def test_codex_local_midnight_leap_day_and_exclusive_end(self):
+        # Use local timestamps so the same boundary test works in multiple time zones.
+        path = self.make_db(
+            [
+                int(datetime.fromisoformat(stamp).timestamp())
+                for stamp in (
+                    "2023-12-31T23:59:59",
+                    "2024-01-01T00:00:00",
+                    "2024-01-01T23:59:59",
+                    "2024-02-29T15:00:00",
+                    "2024-03-01T00:00:00",
+                    "2025-01-01T00:00:00",
+                )
+            ]
+        )
+        before = path.read_bytes()
+        through, rows = report.codex_counts(path, 2024, date(2024, 2, 29))
+        self.assertEqual(through, date(2024, 2, 29))
+        self.assertEqual(rows, [counts(1, 2), counts(1, 1)])
+        self.run_cli("--codex-db", str(path), "--year", "2024", "--lang", "en")
+        self.assertEqual(len(list(self.out.iterdir())), 2)
+        for item in self.out.iterdir():
+            text = item.read_text(encoding="utf-8")
+            self.assertIn("2024-12-31", text)
+            self.assertNotIn("SYNTHETIC-TITLE", text)
+            self.assertNotIn("MESSAGE-CANARY", text)
+            self.assertNotIn(str(self.directory), text)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(set(self.directory.iterdir()), {self.out, path})
+
+    def test_codex_queries_only_creation_times(self):
+        path = self.make_db([int(datetime(2024, 2, 1).timestamp())])
+        connect = sqlite3.connect
+        fields = set()
+
+        def record(action, table, column, *args):
+            if action == sqlite3.SQLITE_READ and table == "threads" and column:
+                fields.add(column)
+            return sqlite3.SQLITE_OK
+
+        def instrument(db_url, **kwargs):
+            self.assertTrue(db_url.endswith("?mode=ro&immutable=1"))
+            db = connect(db_url, **kwargs)
+            db.set_authorizer(record)
+            return db
+
+        with patch("sqlite3.connect", side_effect=instrument):
+            report.codex_counts(path, 2024, date(2024, 12, 31))
+        self.assertEqual(fields, {"created_at"})
+
+    def test_codex_missing_data_does_not_fall_back_to_demo_or_other_years(self):
+        path = self.make_db([int(datetime(2023, 12, 31).timestamp())])
+        with self.assertRaises(ValueError):
+            report.codex_counts(path, 2024, date(2024, 12, 31))
+        with self.assertRaises(ValueError):
+            report.codex_counts(path, 2025, date(2024, 12, 31))
+
+    def test_codex_rejects_milliseconds_and_open_journal(self):
+        path = self.make_db([1709515500000])
+        with self.assertRaisesRegex(ValueError, "Unix seconds"):
+            report.codex_counts(path, 2024, date(2024, 12, 31))
+        journal = Path(str(path) + "-wal")
+        journal.write_bytes(b"leave intact")
+        with self.assertRaisesRegex(ValueError, "journal"):
+            report.codex_counts(path, 2024, date(2024, 12, 31))
+        self.assertEqual(journal.read_bytes(), b"leave intact")
+
+    def test_package_docs_and_links(self):
+        manifest = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+        marketplace = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["name"], marketplace["plugins"][0]["name"])
+        for path in [*ROOT.glob("README*.md"), *SAMPLES.glob("README*.md")]:
+            content = path.read_text(encoding="utf-8")
+            if path.parent == ROOT:
+                self.assertIn("main-v" + manifest["version"], content)
+            for href in re.findall(r'(?:\]\(|href="|src=")([^)" ]+)', content):
+                if href.startswith(("http:", "https:", "#")):
+                    continue
+                self.assertTrue((path.parent / href.split("#")[0]).exists(), (path.name, href))
+
+
+if __name__ == "__main__":
+    unittest.main()
