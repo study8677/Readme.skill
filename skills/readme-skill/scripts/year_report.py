@@ -148,7 +148,7 @@ def markdown(through, rows, zh, demo, codex=False):
             "",
             tr(
                 f"在有记录的月份里，活跃天数最多的是 {peaks} 月，达到 {high} 天。",
-                f"The highest recorded count was {high} active days (month {peaks}).",
+                f"The highest recorded count was {high} active {'day' if high == 1 else 'days'} (month {peaks}).",
             ),
         ]
     comparable = [r for r in rows if None not in (r["sessions"], r["active_days"])]
@@ -160,7 +160,7 @@ def markdown(through, rows, zh, demo, codex=False):
             "",
             tr(
                 f"按两项都有记录的 {len(comparable)} 个月计算，{comparable_days} 个活跃日共发起 {sessions} 次新会话，平均每个活跃日 {rate:.2f} 次。",
-                f"Across {len(comparable)} months with both measures, {sessions} new sessions over {comparable_days} active days averaged {rate:.2f} starts per active day.",
+                f"Across {len(comparable)} {'month' if len(comparable) == 1 else 'months'} with both measures, {sessions} new {'session' if sessions == 1 else 'sessions'} over {comparable_days} active {'day' if comparable_days == 1 else 'days'} averaged {rate:.2f} starts per active day.",
             ),
         ]
     table += [
@@ -202,7 +202,7 @@ def poster(through, rows, zh, demo, codex=False):
     active, coverage = stats(rows, "active_days")
     description = tr(
         f"已记录 {active} 个活跃日，覆盖 {coverage} 个月。",
-        f"{active} recorded active days across {coverage} months.",
+        f"{active} recorded active {'day' if active == 1 else 'days'} across {coverage} {'month' if coverage == 1 else 'months'}.",
     )
     svg = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920" role="img">',
@@ -265,7 +265,7 @@ def poster(through, rows, zh, demo, codex=False):
         768,
         tr(
             f"按会话开始日期去重，覆盖 {coverage} / {len(rows)} 个月",
-            f"Active-day coverage   {coverage} / {len(rows)} months",
+            f"Active-day coverage   {coverage} / {len(rows)} {'month' if len(rows) == 1 else 'months'}",
         ),
         32,
         muted,
@@ -292,8 +292,10 @@ def poster(through, rows, zh, demo, codex=False):
     ):
         total, count = stats(rows, field)
         if codex and field == "commits":
+            sessions_total, _ = stats(rows, "sessions")
+            ratio = f"{sessions_total / active:.2f}" if active and sessions_total is not None else "—"
             text(x, 1558, tr("每活跃日会话数", "Starts per active day"), 39, ink, 700)
-            text(x, 1664, f"{stats(rows, 'sessions')[0] / active:.2f}", 85, ink, 700)
+            text(x, 1664, ratio, 85, ink, 700)
             text(x, 1727, tr("仅统计 Codex 记录", "Codex records only"), 30, muted)
             continue
         text(x, 1558, label, 39, ink, 700)
@@ -302,7 +304,10 @@ def poster(through, rows, zh, demo, codex=False):
         text(
             x,
             1727,
-            tr(f"有记录的月份  {count} / {len(rows)}", f"{count} / {len(rows)} months recorded"),
+            tr(
+                f"有记录的月份  {count} / {len(rows)}",
+                f"{count} / {len(rows)} {'month' if len(rows) == 1 else 'months'} recorded",
+            ),
             30,
             muted,
         )

@@ -43,7 +43,7 @@ python3 skills/readme-skill/scripts/year_report.py --demo
 
 For your own annual report, [supply monthly totals](examples/yearly/README.en.md) or point the tool at a closed Codex database to count thread creation times only. The annual renderer runs offline. Check the date range and coverage before sharing.
 
-**Upgrading**　The [main branch plugin manifest](.claude-plugin/plugin.json) is at 2.6.0. For older versions or a standalone `SKILL.md`, install the entire skill folder using the steps below. [Changes](CHANGELOG.md) · [GitHub Releases](https://github.com/study8677/Readme.skill/releases)
+**Upgrading**　The latest release is [v2.6.0](https://github.com/study8677/Readme.skill/releases/tag/v2.6.0) ([plugin manifest](.claude-plugin/plugin.json) `2.6.0`). For older versions or a standalone `SKILL.md`, install the entire skill folder using the steps below. [Changes](CHANGELOG.md) · [Make your annual recap](examples/yearly/README.en.md) · [Show your profile](https://github.com/study8677/Readme.skill/discussions)
 
 ---
 
@@ -54,7 +54,7 @@ For your own annual report, [supply monthly totals](examples/yearly/README.en.md
 - **A vertical poster** ([sample SVG](./examples/poster_20260515_en.svg)) — 1080×1920, six hero numbers + AI-written verdict line + identity badges + one-line install CTA. Post it to X / LinkedIn / Mastodon as-is.
 - **Offline annual renderer**. The full profile can query GitHub via `gh`. Your assistant’s own data settings apply.
 - **Redacted by default**: project names become "Project A/B/C", private repos become `Private Repo X`, API keys / tokens / emails scrubbed via OWASP-style regex.
-- **One-line trigger**: install once, say "build my AI usage profile" — the agent runs nine steps and hands you both files.
+- **One-line preview**: say "show a synthetic demo" after installing to preview the annual card without touching personal files, or say "build my AI usage profile" for the full report.
 
 ## 🎯 Who this is for
 
@@ -97,6 +97,15 @@ test -e ~/.codex/skills/readme-skill || ln -s "$PWD/skills/readme-skill" ~/.code
 ```
 
 To upgrade a single-file install, copy the bundled `scripts/` beside your existing skill file and update `SKILL.md`. The standalone demo can also run directly from the clone.
+
+### Option 2: Install from the Release archive (no git clone)
+
+```sh
+curl -fsSL https://github.com/study8677/Readme.skill/archive/refs/tags/v2.6.0.tar.gz -o Readme.skill-2.6.0.tar.gz
+tar -xzf Readme.skill-2.6.0.tar.gz
+mkdir -p ~/.claude/skills
+test -e ~/.claude/skills/readme-skill || cp -R Readme.skill-2.6.0/skills/readme-skill ~/.claude/skills/readme-skill
+```
 
 ## 🎬 Use it
 

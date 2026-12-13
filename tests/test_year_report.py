@@ -2,9 +2,11 @@
 
 import io
 import json
+import os
 import re
 import sqlite3
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -39,8 +41,8 @@ class YearReportTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             report.main([*args, "--out", str(self.out)])
 
-    def make_db(self, times):
-        path = self.directory / "synthetic #1.sqlite"
+    def make_db(self, times, name="synthetic #1.sqlite"):
+        path = self.directory / name
         with closing(sqlite3.connect(path)) as db:
             db.execute("CREATE TABLE threads(created_at INTEGER, title TEXT, first_user_message TEXT)")
             db.executemany(
@@ -218,6 +220,145 @@ class YearReportTests(unittest.TestCase):
                 if href.startswith(("http:", "https:", "#")):
                     continue
                 self.assertTrue((path.parent / href.split("#")[0]).exists(), (path.name, href))
+
+    def test_manual_monthly_input_cli_missing_months_and_tied_peaks(self):
+        source = self.directory / "months.json"
+        source.write_text(
+            monthly(
+                {
+                    "01": counts(3, 5, 2),
+                    "03": counts(3, 4, None),
+                },
+                "2025-04-15",
+            ),
+            encoding="utf-8",
+        )
+        self.run_cli("--input", str(source))
+        files = sorted(path.name for path in self.out.iterdir())
+        self.assertEqual(
+            files,
+            [
+                "year_20250415_en.md",
+                "year_20250415_en.svg",
+                "year_20250415_zh.md",
+                "year_20250415_zh.svg",
+            ],
+        )
+        en_md = (self.out / "year_20250415_en.md").read_text(encoding="utf-8")
+        self.assertIn("2025-01-01 — 2025-04-15 · inclusive", en_md)
+        self.assertIn("| Active days | 6 | 2/4 |", en_md)
+        self.assertIn("| New sessions | 9 | 2/4 |", en_md)
+        self.assertIn("| Local commits | 2 | 1/4 |", en_md)
+        self.assertIn("| 2025-02 | — | — | — |", en_md)
+        self.assertIn("| 2025-04 | — | — | — |", en_md)
+        self.assertIn("month 01, 03", en_md)
+
+        en_svg = (self.out / "year_20250415_en.svg").read_text(encoding="utf-8")
+        svg = ElementTree.fromstring(en_svg)
+        self.assertEqual(svg.attrib["viewBox"], "0 0 1080 1920")
+        self.assertNotIn("Highest recorded month", en_svg)
+        lime_blocks = [
+            node for node in svg.iter() if node.get("width") == "60" and node.get("fill") == "#D4FD72"
+        ]
+        self.assertEqual(len(lime_blocks), 6)
+
+    def test_singular_english_counts_and_codex_zero_guard(self):
+        through, rows = report.parse(monthly({"01": counts(1, 1, 1)}, "2025-01-10"))
+        en_md = report.markdown(through, rows, False, False)
+        self.assertIn("1 active day (month 01)", en_md)
+        self.assertIn("Across 1 month with both measures, 1 new session over 1 active day", en_md)
+        en_svg = report.poster(through, rows, False, False)
+        self.assertIn("1 recorded active day across 1 month.", en_svg)
+        self.assertIn("Active-day coverage   1 / 1 month", en_svg)
+        self.assertIn("1 / 1 month recorded", en_svg)
+
+        zero_through, zero_rows = report.parse(monthly({"01": counts(0, 0, None)}, "2025-01-10"))
+        codex_svg = report.poster(zero_through, zero_rows, False, False, codex=True)
+        ElementTree.fromstring(codex_svg)
+        self.assertIn(">—</text>", codex_svg)
+
+    def test_codex_timezone_boundaries_across_utc_offsets(self):
+        # 2024-12-31T20:00:00Z is 2024-12-31 in UTC / Los Angeles, and 2025-01-01 in Shanghai.
+        ts = 1735675200
+        path = self.make_db([ts])
+        script = ROOT / "skills/readme-skill/scripts/year_report.py"
+
+        for tz, year, expected_month, expected_range in (
+            ("UTC", "2024", "| 2024-12 | 1 | 1 | — |", "2024-01-01 — 2024-12-31"),
+            ("America/Los_Angeles", "2024", "| 2024-12 | 1 | 1 | — |", "2024-01-01 — 2024-12-31"),
+            ("Asia/Shanghai", "2025", "| 2025-01 | 1 | 1 | — |", "2025-01-01 — 2025-12-31"),
+        ):
+            out = self.directory / f"tz_{year}_{tz.replace('/', '_')}"
+            env = dict(os.environ, TZ=tz)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--codex-db",
+                    str(path),
+                    "--year",
+                    year,
+                    "--lang",
+                    "en",
+                    "--no-poster",
+                    "--out",
+                    str(out),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn(str(out), proc.stdout)
+            md_files = list(out.glob("codex_year_*.md"))
+            self.assertEqual(len(md_files), 1)
+            text = md_files[0].read_text(encoding="utf-8")
+            self.assertIn(expected_range, text)
+            self.assertIn(expected_month, text)
+
+        # Under Asia/Shanghai, 2024 has no threads because ts rolled into 2025-01-01.
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--codex-db",
+                str(path),
+                "--year",
+                "2024",
+                "--out",
+                str(self.directory / "tz_shanghai_2024"),
+            ],
+            env=dict(os.environ, TZ="Asia/Shanghai"),
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("no dated Codex threads", proc.stderr)
+
+    def test_codex_partial_year_excludes_future_timestamps_and_rejects_empty_or_invalid(self):
+        # Today = 2024-06-15: include 2024-06-15, exclude 2024-06-16.
+        path = self.make_db(
+            [
+                int(datetime(2024, 6, 15, 23, 59, 59).timestamp()),
+                int(datetime(2024, 6, 16, 0, 0, 0).timestamp()),
+            ]
+        )
+        through, rows = report.codex_counts(path, 2024, date(2024, 6, 15))
+        self.assertEqual(through, date(2024, 6, 15))
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows[-1], counts(1, 1, None))
+
+        empty_db = self.make_db([], name="empty.sqlite")
+        with self.assertRaisesRegex(ValueError, "no dated Codex threads"):
+            report.codex_counts(empty_db, 2024, date(2024, 6, 15))
+
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_cli("--demo", "--year", "2024")
+
+        big_json = self.directory / "too_big.json"
+        big_json.write_text("{" + (" " * 70000) + "}", encoding="utf-8")
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_cli("--input", str(big_json))
 
 
 if __name__ == "__main__":

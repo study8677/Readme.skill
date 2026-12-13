@@ -4,14 +4,15 @@
 
 ## [Unreleased]
 
-### 2.6.0 · main 分支的插件版本
+## [2.6.0] - 2026-12-13
 
-插件清单已更新为 2.6.0。这里记录主分支的变化，GitHub 上的发布版本见 [Releases](https://github.com/study8677/Readme.skill/releases)。从 [v2.5.1](https://github.com/study8677/Readme.skill/releases/tag/v2.5.1) 升级时请安装包含整个 `skills/readme-skill/` 目录的版本。仅复制 `SKILL.md` 会缺少年报工具。
+> **离线年度回顾 + 月报与海报校验整合版** — 从 `v2.5.1` 升级时请安装包含整个 `skills/readme-skill/` 目录的版本；仅复制 `SKILL.md` 会缺少年报渲染脚本。
 
 ### Added
 - 中英年度回顾和 1080 × 1920 海报。按本地日期去重，分别展示活跃日、新会话和本地提交的记录覆盖范围。[示例与用法](examples/yearly/README.md)
 - 三种独立入口。离线演示只用虚构数字，月度 JSON 入口只接收日期和计数，Codex 入口仅在显式指定数据库后按会话创建时间聚合。
-- 在临时库中测试闰年、跨年、缺失月份和只读访问，并对比中英示例文件与实际输出。
+- 在临时库中测试闰年、跨年、时区边界（`UTC` / `America/Los_Angeles` / `Asia/Shanghai`）、缺失月份和只读访问，并对比中英示例文件与实际输出。
+- 补充 `SKILL.md` 年度回顾中英文发现触发词与 `v2.6.0` Release 归档安装说明。
 
 ### Upgrade notes
 - 月度报告与 Cursor 元数据来自[同一次提交](https://github.com/study8677/Readme.skill/commit/237e258dd848c28d009f1725675d2612d0cba785)，下方 2.5.2、2.5.3 为功能记录。SVG 校验来自 [PR #5](https://github.com/study8677/Readme.skill/pull/5)。
@@ -22,6 +23,7 @@
 
 ### Fixed
 - 补充 SVG XML escaping 与生成后解析校验要求，防止动态文本里的裸 `&` / `<` / HTML 实体导致浏览器打开海报时报 XML 错误。
+- 修复年报英文输出在单月 / 单日计数（`1 active day`、`1 month`）下的单复数格式，并保护 `codex` 海报比率计算在零活跃日调用场景下不除零。
 
 ## [2.5.3] - 2026-06-07
 
@@ -137,7 +139,8 @@
 - 10 个维度的 Markdown profile。
 - 默认匿名 + OWASP-style 正则清洗。
 
-[Unreleased]: https://github.com/study8677/Readme.skill/compare/v2.5.1...main
+[Unreleased]: https://github.com/study8677/Readme.skill/compare/v2.6.0...main
+[2.6.0]: https://github.com/study8677/Readme.skill/compare/v2.5.1...v2.6.0
 [2.5.3]: https://github.com/study8677/Readme.skill/commit/237e258dd848c28d009f1725675d2612d0cba785
 [2.5.2]: https://github.com/study8677/Readme.skill/commit/237e258dd848c28d009f1725675d2612d0cba785
 [2.5.1]: https://github.com/study8677/Readme.skill/compare/07f66c1...v2.5.1

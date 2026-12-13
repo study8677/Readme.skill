@@ -43,7 +43,7 @@ python3 skills/readme-skill/scripts/year_report.py --demo
 
 生成自己的年报有两条路。可以[提供月度数字](examples/yearly/README.md)，也可以显式指定已关闭的 Codex 数据库，仅按会话创建时间统计。年报工具不联网。分享前请复核时间范围和缺失月份。
 
-**升级提示**　[主分支插件清单](.claude-plugin/plugin.json)为 2.6.0。使用旧版或只装了 `SKILL.md` 时，请按下方步骤安装整个技能目录。[变更记录](CHANGELOG.md) · [GitHub Releases](https://github.com/study8677/Readme.skill/releases)
+**升级提示**　最新版本为 [v2.6.0](https://github.com/study8677/Readme.skill/releases/tag/v2.6.0)（[插件清单](.claude-plugin/plugin.json) `2.6.0`）。使用旧版或只装了 `SKILL.md` 时，请按下方步骤安装整个技能目录。[变更记录](CHANGELOG.md) · [生成我的年报](examples/yearly/README.md) · [Show your profile](https://github.com/study8677/Readme.skill/discussions)
 
 ---
 
@@ -97,6 +97,15 @@ test -e ~/.codex/skills/readme-skill || ln -s "$PWD/skills/readme-skill" ~/.code
 ```
 
 已安装单文件版时，可将仓库的 `skills/readme-skill/scripts/` 复制到原有 `SKILL.md` 旁，并更新 `SKILL.md`。只体验年报时，直接在克隆目录运行上面的演示命令即可。
+
+### 方式二：从 Release 归档包安装（不克隆 git 历史）
+
+```sh
+curl -fsSL https://github.com/study8677/Readme.skill/archive/refs/tags/v2.6.0.tar.gz -o Readme.skill-2.6.0.tar.gz
+tar -xzf Readme.skill-2.6.0.tar.gz
+mkdir -p ~/.claude/skills
+test -e ~/.claude/skills/readme-skill || cp -R Readme.skill-2.6.0/skills/readme-skill ~/.claude/skills/readme-skill
+```
 
 ## 🎬 怎么用
 

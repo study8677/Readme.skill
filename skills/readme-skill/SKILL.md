@@ -11,8 +11,9 @@ description: >
   "分析 2026-05 的 AI 使用" / "build my AI usage profile" /
   "build my monthly AI coding report" / "analyze my AI usage for May 2026" /
   "summarize my Claude / Codex / Kiro / Trae / Antigravity / Cursor history" /
-  "生成开发者画像" / "生成 AI 编程年报" / "预览虚构年报" /
-  "show a synthetic demo" / "build my AI coding year in review".
+  "生成开发者画像" / "生成 AI 编程年报" / "AI 编程年度回顾" / "预览虚构年报" /
+  "show a synthetic demo" / "build my AI coding year in review" /
+  "annual AI coding report" / "year-in-review poster".
   年报只用汇总数据或获准的会话创建时间，完整画像使用更多数据源。
 license: MIT
 ---
