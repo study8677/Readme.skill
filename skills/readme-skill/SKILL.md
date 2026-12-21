@@ -137,17 +137,28 @@ For every source below, include only records whose timestamp is
 Never mix all-time counts into a windowed report unless the metric is explicitly
 labeled "all-time context" or "fallback, not window-filtered".
 
-For windowed reports, also compute a previous comparison window of the same
-length when possible:
+For windowed reports, also compute a previous comparison window with the same
+number of calendar days. Do not divide elapsed local-time seconds by 86400:
+a day can have 23 or 25 hours across daylight saving time.
 
 ```bash
-# macOS date syntax. Use equivalent date math on other systems.
-window_start_ts=$(date -j -f "%Y-%m-%d" "$REPORT_START" +%s)
-window_end_ts=$(date -j -f "%Y-%m-%d" "$REPORT_END_EXCL" +%s)
-WINDOW_DAYS=$(( (window_end_ts - window_start_ts) / 86400 ))
+# Python's date arithmetic counts calendar days independently of the timezone.
+read -r WINDOW_DAYS PREV_START < <(
+  python3 - "$REPORT_START" "$REPORT_END_EXCL" <<'PY'
+from datetime import date, timedelta
+import sys
+
+start, end = map(date.fromisoformat, sys.argv[1:])
+days = (end - start).days
+sys.stdout.reconfigure(newline="\n")
+print(days, start - timedelta(days=days))
+PY
+)
 PREV_END_EXCL="$REPORT_START"
-PREV_START=$(date -j -v-"${WINDOW_DAYS}"d -f "%Y-%m-%d" "$REPORT_START" +%Y-%m-%d)
 ```
+
+For example, `[2026-03-01, 2026-04-01)` contains 31 calendar days even in
+`America/New_York`; its previous window is `[2026-01-29, 2026-03-01)`.
 
 ---
 
