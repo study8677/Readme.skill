@@ -132,6 +132,13 @@ class YearReportTests(unittest.TestCase):
         self.run_cli("--input", str(source), "--lang", "en", "--no-poster")
         self.assertEqual([path.name for path in self.out.iterdir()], ["year_20240229_en.md"])
 
+    def test_monthly_input_with_utf8_bom(self):
+        source = self.directory / "months.json"
+        source.write_text(monthly({"01": counts(2, 3, 5)}), encoding="utf-8-sig")
+        self.run_cli("--input", str(source), "--lang", "en", "--no-poster")
+        table = (self.out / "year_20240229_en.md").read_text(encoding="utf-8")
+        self.assertIn("| 2024-01 | 2 | 3 | 5 |", table)
+
     def test_existing_file_stops_all_writes(self):
         self.out.mkdir()
         target = self.out / "demo_year_20261212_en.svg"
