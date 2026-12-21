@@ -184,14 +184,19 @@ Two artifacts:
 #### Convert poster to PNG (for social posting)
 
 ```bash
+# Pick one SVG. Annual demo (bundled):
+svg="examples/yearly/demo_year_20261212_en.svg"
+# Or a full-profile poster; use your own file's date and language:
+# svg="output/poster_20260528_en.svg"
+
 # Option 1: rsvg-convert (brew install librsvg)
-rsvg-convert -h 1920 output/poster_*.svg > poster.png
+rsvg-convert -h 1920 "$svg" > poster.png
 
 # Option 2: open in browser, screenshot
-open output/poster_*.svg
+open "$svg"
 
 # Option 3: chromium headless
-chromium --headless --screenshot=poster.png --window-size=1080,1920 output/poster_*.svg
+chromium --headless --screenshot=poster.png --window-size=1080,1920 "$svg"
 ```
 
 ## 🆚 How this is different
