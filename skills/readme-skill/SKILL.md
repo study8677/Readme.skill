@@ -950,13 +950,22 @@ If authenticated:
 # Default profile mode keeps the existing 365-day GitHub window. Windowed /
 # monthly mode uses REPORT_START..REPORT_END_EXCL so GitHub matches local AI
 # metrics.
-if [ "${WINDOW_REQUESTED:-0}" = "1" ]; then
-  GH_FROM="${REPORT_START}T00:00:00Z"
-  GH_TO="${REPORT_END_EXCL}T00:00:00Z"
-else
-  GH_FROM="$(date -u -v -365d +%Y-%m-%dT00:00:00Z)"
-  GH_TO="$(date -u +%Y-%m-%dT00:00:00Z)"
-fi
+read -r GH_FROM GH_TO < <(
+  python3 - "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PYTHON'
+from datetime import datetime, timedelta, timezone
+import sys
+
+if sys.argv[1] == "1":
+    # Interpret each midnight in local time; its UTC offset can change mid-window.
+    start, end = (datetime.fromisoformat(day).astimezone(timezone.utc) for day in sys.argv[2:])
+    # contributionsCollection includes its 'to' instant. Exclude the next local day.
+    end -= timedelta(microseconds=1)
+else:
+    end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    start = end - timedelta(days=365)
+print(*(value.isoformat().replace("+00:00", "Z") for value in (start, end)))
+PYTHON
+)
 
 # GitHub contributions + top repos in the current report window
 gh api graphql -f query='
