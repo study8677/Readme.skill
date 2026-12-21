@@ -208,6 +208,59 @@ class YearReportTests(unittest.TestCase):
             report.codex_counts(path, 2024, date(2024, 12, 31))
         self.assertEqual(journal.read_bytes(), b"leave intact")
 
+    def test_codex_rejects_nonempty_wal_and_journal_sidecars_independently(self):
+        times = [
+            int(datetime(2024, 1, 15, 9, 0, 0).timestamp()),
+            int(datetime(2024, 2, 20, 14, 30, 0).timestamp()),
+        ]
+        for suffix in ("-wal", "-journal"):
+            with self.subTest(sidecar=suffix):
+                case_dir = self.directory / f"nonempty_{suffix.lstrip('-')}"
+                case_dir.mkdir()
+                path = self.make_db(times, name=f"{case_dir.name}/synthetic.sqlite")
+                db_before = path.read_bytes()
+                sidecar = Path(str(path) + suffix)
+                sidecar.write_bytes(b"pending")
+                with self.assertRaisesRegex(ValueError, "journal"):
+                    report.codex_counts(path, 2024, date(2024, 12, 31))
+                self.assertEqual(path.read_bytes(), db_before)
+                self.assertEqual(sidecar.read_bytes(), b"pending")
+                self.assertEqual(set(case_dir.iterdir()), {path, sidecar})
+
+    def test_codex_allows_empty_sidecars_without_changing_counts_or_inputs(self):
+        times = [
+            int(datetime(2024, 1, 15, 9, 0, 0).timestamp()),
+            int(datetime(2024, 1, 15, 18, 0, 0).timestamp()),
+            int(datetime(2024, 2, 20, 14, 30, 0).timestamp()),
+        ]
+        baseline_dir = self.directory / "baseline_no_sidecar"
+        baseline_dir.mkdir()
+        baseline_path = self.make_db(times, name=f"{baseline_dir.name}/synthetic.sqlite")
+        expected = report.codex_counts(baseline_path, 2024, date(2024, 2, 29))
+        self.assertEqual(expected, (date(2024, 2, 29), [counts(1, 2), counts(1, 1)]))
+
+        for label, suffixes in (
+            ("empty_wal", ("-wal",)),
+            ("empty_journal", ("-journal",)),
+            ("empty_both", ("-wal", "-journal")),
+        ):
+            with self.subTest(case=label):
+                case_dir = self.directory / label
+                case_dir.mkdir()
+                path = self.make_db(times, name=f"{label}/synthetic.sqlite")
+                db_before = path.read_bytes()
+                sidecars = []
+                for suffix in suffixes:
+                    sidecar = Path(str(path) + suffix)
+                    sidecar.write_bytes(b"")
+                    sidecars.append(sidecar)
+                result = report.codex_counts(path, 2024, date(2024, 2, 29))
+                self.assertEqual(result, expected)
+                self.assertEqual(path.read_bytes(), db_before)
+                for sidecar in sidecars:
+                    self.assertEqual(sidecar.read_bytes(), b"")
+                self.assertEqual(set(case_dir.iterdir()), {path, *sidecars})
+
     def test_package_docs_and_links(self):
         manifest = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
         marketplace = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
