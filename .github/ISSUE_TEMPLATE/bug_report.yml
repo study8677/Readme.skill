@@ -13,8 +13,8 @@ body:
     id: env
     attributes:
       label: 环境 / Environment
-      description: OS + Claude Code / Codex CLI 版本 / OS + Claude Code or Codex CLI version
-      placeholder: "macOS 14.5 · Claude Code 0.X.Y · Codex CLI 0.81.0"
+      description: 操作系统 + 助手版本或独立运行时的 Python 版本 / OS + Claude Code or Codex CLI version, or Python version for the standalone annual report
+      placeholder: "macOS 14.5 · Python 3.12.8"
     validations:
       required: true
 
@@ -30,10 +30,15 @@ body:
     id: what_happened
     attributes:
       label: 发生了什么 / What happened
-      description: 触发词 + 报错信息 / Trigger phrase + error message
+      description: |
+        助手模式：提供触发词和错误信息。独立运行：提供输入模式（--demo、--input 或 --codex-db）、脱敏后的命令和错误信息。
+        For an assistant, give the trigger phrase and error. For standalone Python, give the input mode (--demo, --input or --codex-db), the command with private details removed, and the error.
+        请勿上传会话数据库、个人报告或凭据，请替换真实路径。 / Do not attach session databases, personal reports or credentials; replace private paths.
       placeholder: |
-        触发：「生成我的 AI 档案」
-        报错：sqlite3 ... not found
+        助手 / Claude Code: 「生成我的 AI 档案」 → sqlite3 ... not found
+        或独立运行示例 / Or a standalone example (synthetic data):
+        python3 skills/readme-skill/scripts/year_report.py --demo --lang en
+        错误 / Error: …
     validations:
       required: true
 
