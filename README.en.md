@@ -100,12 +100,35 @@ To upgrade a single-file install, copy the bundled `scripts/` beside your existi
 
 ### Option 2: Install from the Release archive (no git clone)
 
+**First install**: download and extract the release archive, then copy the full skill folder with the no-overwrite guard. If `~/.claude/skills/readme-skill` already exists, this command leaves the existing installation untouched (for Codex, use `~/.codex/skills/readme-skill`).
+
 ```sh
 curl -fsSL https://github.com/study8677/Readme.skill/archive/refs/tags/v2.6.0.tar.gz -o Readme.skill-2.6.0.tar.gz
 tar -xzf Readme.skill-2.6.0.tar.gz
 mkdir -p ~/.claude/skills
 test -e ~/.claude/skills/readme-skill || cp -R Readme.skill-2.6.0/skills/readme-skill ~/.claude/skills/readme-skill
 ```
+
+**Upgrade an existing copied directory (reversible)**: if `~/.claude/skills/readme-skill` is a symlink to a local git clone, update that clone (for example with `git pull`) instead of replacing the link with a copied folder. For an existing copied directory, move it to a backup outside the skill discovery directory (`~/.claude/skills/`), install the new full folder, and verify that both `SKILL.md` and `scripts/year_report.py` came from that release (for Codex, replace `.claude` with `.codex` below):
+
+```sh
+release_dir="Readme.skill-2.6.0/skills/readme-skill"
+target="$HOME/.claude/skills/readme-skill"
+backup="$HOME/.claude/readme-skill-backup-$(date +%Y%m%d%H%M%S)"
+
+if [ -L "$target" ]; then
+  echo "Symlink detected at $target; update your git clone instead."
+elif [ -d "$target" ]; then
+  test ! -e "$backup" &&
+  mv "$target" "$backup" &&
+  cp -R "$release_dir" "$target" &&
+  cmp -s "$release_dir/SKILL.md" "$target/SKILL.md" &&
+  cmp -s "$release_dir/scripts/year_report.py" "$target/scripts/year_report.py" &&
+  echo "Upgraded; previous copy saved at $backup"
+fi
+```
+
+Any local edits or extra files remain in `"$backup"` so you can copy them back after upgrading. To roll back, run `rm -rf "$target" && mv "$backup" "$target"`. Delete the backup directory once you no longer need it.
 
 ## 🎬 Use it
 

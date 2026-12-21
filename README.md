@@ -100,12 +100,35 @@ test -e ~/.codex/skills/readme-skill || ln -s "$PWD/skills/readme-skill" ~/.code
 
 ### 方式二：从 Release 归档包安装（不克隆 git 历史）
 
+**首次安装**：先下载并解压归档包，再使用带防覆盖保护的命令复制完整目录。如果 `~/.claude/skills/readme-skill` 已存在，该命令不会覆盖旧目录，而是保持原样（Codex 请改用 `~/.codex/skills/readme-skill`）。
+
 ```sh
 curl -fsSL https://github.com/study8677/Readme.skill/archive/refs/tags/v2.6.0.tar.gz -o Readme.skill-2.6.0.tar.gz
 tar -xzf Readme.skill-2.6.0.tar.gz
 mkdir -p ~/.claude/skills
 test -e ~/.claude/skills/readme-skill || cp -R Readme.skill-2.6.0/skills/readme-skill ~/.claude/skills/readme-skill
 ```
+
+**升级已有的复制目录（可回退）**：如果 `~/.claude/skills/readme-skill` 是指向本地 git 克隆的软链接，请直接在该克隆仓库里更新（例如 `git pull`），不要把软链接替换成复制目录。如果是之前复制安装的目录，先把它移到技能发现目录（`~/.claude/skills/`）之外做备份，再装入新版完整目录，并核对 `SKILL.md` 与 `scripts/year_report.py` 均来自该归档包（Codex 请将下方路径中的 `.claude` 改为 `.codex`）：
+
+```sh
+release_dir="Readme.skill-2.6.0/skills/readme-skill"
+target="$HOME/.claude/skills/readme-skill"
+backup="$HOME/.claude/readme-skill-backup-$(date +%Y%m%d%H%M%S)"
+
+if [ -L "$target" ]; then
+  echo "Symlink detected at $target; update your git clone instead."
+elif [ -d "$target" ]; then
+  test ! -e "$backup" &&
+  mv "$target" "$backup" &&
+  cp -R "$release_dir" "$target" &&
+  cmp -s "$release_dir/SKILL.md" "$target/SKILL.md" &&
+  cmp -s "$release_dir/scripts/year_report.py" "$target/scripts/year_report.py" &&
+  echo "Upgraded; previous copy saved at $backup"
+fi
+```
+
+本地修改或额外文件都会保留在 `"$backup"` 中，确认新版可用后再按需拷回。如需回退到旧版本，可执行 `rm -rf "$target" && mv "$backup" "$target"`；确认无需回退后再删除备份目录。
 
 ## 🎬 怎么用
 
