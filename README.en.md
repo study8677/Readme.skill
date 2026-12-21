@@ -132,14 +132,17 @@ Any local edits or extra files remain in `"$backup"` so you can copy them back a
 
 ```sh
 rollback_aside="$HOME/.claude/readme-skill-rollback-$(date +%Y%m%d%H%M%S)"
+test ! -L "$backup" &&
 test -d "$backup" &&
+test -f "$backup/SKILL.md" &&
+test -f "$backup/scripts/year_report.py" &&
 test ! -e "$rollback_aside" &&
 { test ! -e "$target" || mv "$target" "$rollback_aside"; } &&
 mv "$backup" "$target" &&
 echo "Rolled back to $backup (previous install moved to $rollback_aside)"
 ```
 
-If `"$backup"` is missing, the command stops without modifying `"$target"`. Delete the backup and rollback directories once you no longer need them.
+If `"$backup"` is missing, is a symlink, or does not contain the expected skill files, the command stops without modifying `"$target"`. Delete the backup and rollback directories once you no longer need them.
 
 ## 🎬 Use it
 

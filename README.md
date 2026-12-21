@@ -132,14 +132,17 @@ fi
 
 ```sh
 rollback_aside="$HOME/.claude/readme-skill-rollback-$(date +%Y%m%d%H%M%S)"
+test ! -L "$backup" &&
 test -d "$backup" &&
+test -f "$backup/SKILL.md" &&
+test -f "$backup/scripts/year_report.py" &&
 test ! -e "$rollback_aside" &&
 { test ! -e "$target" || mv "$target" "$rollback_aside"; } &&
 mv "$backup" "$target" &&
 echo "Rolled back to $backup (previous install moved to $rollback_aside)"
 ```
 
-如果 `"$backup"` 不存在，命令会直接中止且保持 `"$target"` 原样；确认无需保留后再删除备份和回退移出的目录。
+如果 `"$backup"` 不存在、是软链接或缺少预期的技能文件，命令会直接中止且保持 `"$target"` 原样；确认无需保留后再删除备份和回退移出的目录。
 
 ## 🎬 怎么用
 
