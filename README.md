@@ -222,14 +222,19 @@ AI 会跑完整套流程，把结果写到 `output/profile_<日期>.md` + `outpu
 #### 海报转 PNG（用于发社媒）
 
 ```bash
+# 先选定一个 SVG。年度回顾演示（仓库自带）：
+svg="examples/yearly/demo_year_20261212_zh.svg"
+# 或完整画像的海报（换成你自己文件的日期和语言）：
+# svg="output/poster_20260528_zh.svg"
+
 # 方式 1: rsvg-convert （需要 brew install librsvg）
-rsvg-convert -h 1920 output/poster_*.svg > poster.png
+rsvg-convert -h 1920 "$svg" > poster.png
 
 # 方式 2: 用 Chrome / 浏览器
-open output/poster_*.svg     # macOS 默认打开 → 右键另存为 PNG / 截图
+open "$svg"     # macOS 默认打开 → 右键另存为 PNG / 截图
 
 # 方式 3: chromium headless
-chromium --headless --screenshot=poster.png --window-size=1080,1920 output/poster_*.svg
+chromium --headless --screenshot=poster.png --window-size=1080,1920 "$svg"
 ```
 
 ## 🆚 跟同类项目有啥不同
