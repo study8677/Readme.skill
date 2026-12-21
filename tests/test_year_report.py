@@ -360,6 +360,55 @@ class YearReportTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.run_cli("--input", str(big_json))
 
+    def test_codex_rejects_incompatible_sqlite_schemas(self):
+        script = ROOT / "skills/readme-skill/scripts/year_report.py"
+        cases = (
+            (
+                "missing_threads_table",
+                "CREATE TABLE sessions(id INTEGER, started_at INTEGER)",
+                "INSERT INTO sessions VALUES (1, 1704110400)",
+                "expected a threads table",
+            ),
+            (
+                "missing_created_at_column",
+                "CREATE TABLE threads(id INTEGER, title TEXT)",
+                "INSERT INTO threads VALUES (1, 'SYNTHETIC-TITLE')",
+                "threads.created_at",
+            ),
+        )
+        for name, ddl, dml, expected_error in cases:
+            with self.subTest(case=name):
+                path = self.directory / f"{name}.sqlite"
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute(ddl)
+                    db.execute(dml)
+                    db.commit()
+                before = path.read_bytes()
+                out = self.directory / f"out_{name}"
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        str(script),
+                        "--codex-db",
+                        str(path),
+                        "--year",
+                        "2024",
+                        "--out",
+                        str(out),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(expected_error, proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+                self.assertNotIn("SYNTHETIC-TITLE", proc.stderr)
+                self.assertEqual(proc.stdout, "")
+                self.assertFalse(out.exists())
+                self.assertEqual(path.read_bytes(), before)
+                for suffix in ("-wal", "-shm", "-journal"):
+                    self.assertFalse(Path(str(path) + suffix).exists())
+
 
 if __name__ == "__main__":
     unittest.main()
