@@ -128,7 +128,18 @@ elif [ -d "$target" ]; then
 fi
 ```
 
-本地修改或额外文件都会保留在 `"$backup"` 中，确认新版可用后再按需拷回。如需回退到旧版本，可执行 `rm -rf "$target" && mv "$backup" "$target"`；确认无需回退后再删除备份目录。
+本地修改或额外文件都会保留在 `"$backup"` 中，确认新版可用后再按需拷回。如需回退到旧版本，请先确认 `"$backup"` 存在，并将 `"$target"` 移到一旁而非直接删除：
+
+```sh
+rollback_aside="$HOME/.claude/readme-skill-rollback-$(date +%Y%m%d%H%M%S)"
+test -d "$backup" &&
+test ! -e "$rollback_aside" &&
+{ test ! -e "$target" || mv "$target" "$rollback_aside"; } &&
+mv "$backup" "$target" &&
+echo "Rolled back to $backup (previous install moved to $rollback_aside)"
+```
+
+如果 `"$backup"` 不存在，命令会直接中止且保持 `"$target"` 原样；确认无需保留后再删除备份和回退移出的目录。
 
 ## 🎬 怎么用
 

@@ -128,7 +128,18 @@ elif [ -d "$target" ]; then
 fi
 ```
 
-Any local edits or extra files remain in `"$backup"` so you can copy them back after upgrading. To roll back, run `rm -rf "$target" && mv "$backup" "$target"`. Delete the backup directory once you no longer need it.
+Any local edits or extra files remain in `"$backup"` so you can copy them back after upgrading. To roll back, verify `"$backup"` exists first and move `"$target"` aside instead of deleting it:
+
+```sh
+rollback_aside="$HOME/.claude/readme-skill-rollback-$(date +%Y%m%d%H%M%S)"
+test -d "$backup" &&
+test ! -e "$rollback_aside" &&
+{ test ! -e "$target" || mv "$target" "$rollback_aside"; } &&
+mv "$backup" "$target" &&
+echo "Rolled back to $backup (previous install moved to $rollback_aside)"
+```
+
+If `"$backup"` is missing, the command stops without modifying `"$target"`. Delete the backup and rollback directories once you no longer need them.
 
 ## 🎬 Use it
 
