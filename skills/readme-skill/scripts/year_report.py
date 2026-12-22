@@ -200,13 +200,34 @@ def poster(through, rows, zh, demo, codex=False):
     if codex:
         source = tr("Codex 会话", "CODEX THREADS")
     active, coverage = stats(rows, "active_days")
+    sessions_total, _ = stats(rows, "sessions")
+    commits_total, _ = stats(rows, "commits")
+    if codex:
+        ratio = f"{sessions_total / active:.2f}" if active and sessions_total is not None else None
+        secondary_desc = tr(
+            f"每活跃日会话数：{'无记录' if ratio is None else ratio}。",
+            f"Starts per active day: {'unavailable' if ratio is None else ratio}.",
+        )
+    else:
+        secondary_desc = tr(
+            f"本地提交：{'无记录' if commits_total is None else f'{commits_total:,}'}。",
+            f"Local commits: {'unavailable' if commits_total is None else f'{commits_total:,}'}.",
+        )
+    sessions_desc = tr(
+        f"新会话：{'无记录' if sessions_total is None else f'{sessions_total:,}'}。",
+        f"New sessions: {'unavailable' if sessions_total is None else f'{sessions_total:,}'}.",
+    )
     description = tr(
-        f"已记录 {active} 个活跃日，覆盖 {coverage} 个月。",
-        f"{active} recorded active {'day' if active == 1 else 'days'} across {coverage} {'month' if coverage == 1 else 'months'}.",
+        f"截至 {through.isoformat()}：已记录 {active} 个活跃日，覆盖 {coverage} 个月。{sessions_desc}{secondary_desc}",
+        (
+            f"Through {through.isoformat()}: {active} recorded active "
+            f"{'day' if active == 1 else 'days'} across {coverage} "
+            f"{'month' if coverage == 1 else 'months'}. {sessions_desc} {secondary_desc}"
+        ),
     )
     svg = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920" role="img">',
-        f"<title>{through.year} · {title} · {source}</title><desc>{description}</desc>",
+        f"<title>{through.year} · {title} · {source}</title><desc>{escape(description)}</desc>",
         '<rect width="1080" height="1920" fill="#111727"/>',
         '<g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif">',
     ]

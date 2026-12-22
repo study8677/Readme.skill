@@ -462,6 +462,78 @@ class YearReportTests(unittest.TestCase):
                 for suffix in ("-wal", "-shm", "-journal"):
                     self.assertFalse(Path(str(path) + suffix).exists())
 
+    def test_svg_desc_includes_cutoff_and_headline_metrics_for_both_locales(self):
+        def read_desc(svg_text):
+            svg = ElementTree.fromstring(svg_text)
+            desc = svg.find("{http://www.w3.org/2000/svg}desc")
+            self.assertIsNotNone(desc)
+            return desc.text or ""
+
+        # Demo posters: cutoff, active days/months, new sessions and local commits.
+        for locale, expected in (
+            (
+                "en",
+                "Through 2026-12-12: 192 recorded active days across 12 months. "
+                "New sessions: 546. Local commits: 352.",
+            ),
+            (
+                "zh",
+                "截至 2026-12-12：已记录 192 个活跃日，覆盖 12 个月。新会话：546。本地提交：352。",
+            ),
+        ):
+            with self.subTest(case=f"demo_{locale}"):
+                text = (SAMPLES / f"demo_year_20261212_{locale}.svg").read_text(encoding="utf-8")
+                self.assertEqual(read_desc(text), expected)
+
+        # Keep zero distinct from unavailable for both locales.
+        through, zero_sessions_missing_commits = report.parse(
+            monthly({"01": counts(0, 0, None)}, "2025-01-15")
+        )
+        en_desc = read_desc(report.poster(through, zero_sessions_missing_commits, False, False))
+        self.assertIn("Through 2025-01-15:", en_desc)
+        self.assertIn("New sessions: 0.", en_desc)
+        self.assertIn("Local commits: unavailable.", en_desc)
+        zh_desc = read_desc(report.poster(through, zero_sessions_missing_commits, True, False))
+        self.assertIn("截至 2025-01-15：", zh_desc)
+        self.assertIn("新会话：0。", zh_desc)
+        self.assertIn("本地提交：无记录。", zh_desc)
+
+        through, missing_sessions_zero_commits = report.parse(
+            monthly({"01": counts(2, None, 0)}, "2025-01-15")
+        )
+        en_desc2 = read_desc(report.poster(through, missing_sessions_zero_commits, False, False))
+        self.assertIn("New sessions: unavailable.", en_desc2)
+        self.assertIn("Local commits: 0.", en_desc2)
+        zh_desc2 = read_desc(report.poster(through, missing_sessions_zero_commits, True, False))
+        self.assertIn("新会话：无记录。", zh_desc2)
+        self.assertIn("本地提交：0。", zh_desc2)
+
+        # Codex mode describes starts per active day instead of local commits.
+        through, codex_rows = report.parse(monthly({"01": counts(2, 5, None)}, "2025-02-10"))
+        en_codex = read_desc(report.poster(through, codex_rows, False, False, codex=True))
+        self.assertIn("Through 2025-02-10:", en_codex)
+        self.assertIn("New sessions: 5.", en_codex)
+        self.assertIn("Starts per active day: 2.50.", en_codex)
+        self.assertNotIn("Local commits", en_codex)
+
+        zh_codex = read_desc(report.poster(through, codex_rows, True, False, codex=True))
+        self.assertIn("截至 2025-02-10：", zh_codex)
+        self.assertIn("新会话：5。", zh_codex)
+        self.assertIn("每活跃日会话数：2.50。", zh_codex)
+        self.assertNotIn("本地提交", zh_codex)
+
+        # Codex zero active days: ratio is unavailable while sessions stays 0.
+        en_codex_zero = read_desc(
+            report.poster(through, zero_sessions_missing_commits, False, False, codex=True)
+        )
+        self.assertIn("New sessions: 0.", en_codex_zero)
+        self.assertIn("Starts per active day: unavailable.", en_codex_zero)
+        zh_codex_zero = read_desc(
+            report.poster(through, zero_sessions_missing_commits, True, False, codex=True)
+        )
+        self.assertIn("新会话：0。", zh_codex_zero)
+        self.assertIn("每活跃日会话数：无记录。", zh_codex_zero)
+
 
 if __name__ == "__main__":
     unittest.main()
