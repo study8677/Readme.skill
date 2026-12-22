@@ -91,6 +91,39 @@ class YearReportTests(unittest.TestCase):
         self.assertIn("| 2024-03 | 2 | 3 | — |", text)
         self.assertIn("1.50", text)
 
+    def test_svg_desc_includes_cutoff_headline_metrics_and_distinct_zero_vs_missing(self):
+        through, partial_rows = report.parse(
+            monthly({"01": counts(0, 0, 0), "03": counts(2, 3, None)}, "2024-03-15")
+        )
+        through_missing_commits, no_commits_rows = report.parse(
+            monthly({"01": counts(0, 0, None)}, "2024-01-31")
+        )
+        for zh in (False, True):
+            desc_zero = ElementTree.fromstring(report.poster(through, partial_rows, zh=zh, demo=False)).findtext(
+                "{http://www.w3.org/2000/svg}desc"
+            )
+            self.assertIsNotNone(desc_zero)
+            self.assertIn("2024-03-15", desc_zero)
+            self.assertIn("2", desc_zero)
+            self.assertIn("3", desc_zero)
+            self.assertIn("0", desc_zero)
+
+            desc_missing = ElementTree.fromstring(
+                report.poster(through_missing_commits, no_commits_rows, zh=zh, demo=False)
+            ).findtext("{http://www.w3.org/2000/svg}desc")
+            self.assertIsNotNone(desc_missing)
+            self.assertIn("2024-01-31", desc_missing)
+            self.assertIn("暂无记录" if zh else "unavailable", desc_missing)
+
+            desc_codex = ElementTree.fromstring(
+                report.poster(through, partial_rows, zh=zh, demo=False, codex=True)
+            ).findtext("{http://www.w3.org/2000/svg}desc")
+            self.assertIsNotNone(desc_codex)
+            self.assertIn("2024-03-15", desc_codex)
+            self.assertIn("1.50", desc_codex)
+            self.assertIn("每活跃日会话数" if zh else "starts per active day", desc_codex)
+            self.assertNotIn("本地提交" if zh else "local commit", desc_codex)
+
     def test_ratio_uses_only_paired_months(self):
         through, rows = report.parse(monthly({"01": counts(4, None), "02": counts(2, 8)}))
         self.assertIn("4.00", report.markdown(through, rows, False, False))
@@ -321,7 +354,10 @@ class YearReportTests(unittest.TestCase):
         self.assertIn("1 active day (month 01)", en_md)
         self.assertIn("Across 1 month with both measures, 1 new session over 1 active day", en_md)
         en_svg = report.poster(through, rows, False, False)
-        self.assertIn("1 recorded active day across 1 month.", en_svg)
+        self.assertIn(
+            "Through 2025-01-10: 1 recorded active day across 1 month, 1 new session, and 1 local commit.",
+            en_svg,
+        )
         self.assertIn("Active-day coverage   1 / 1 month", en_svg)
         self.assertIn("1 / 1 month recorded", en_svg)
 

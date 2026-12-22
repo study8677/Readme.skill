@@ -200,9 +200,36 @@ def poster(through, rows, zh, demo, codex=False):
     if codex:
         source = tr("Codex 会话", "CODEX THREADS")
     active, coverage = stats(rows, "active_days")
+    sessions_total, _ = stats(rows, "sessions")
+    commits_total, _ = stats(rows, "commits")
+    cutoff = through.isoformat()
+    active_text = tr("暂无记录", "unavailable") if active is None else str(active)
+    sessions_text = tr("暂无记录", "unavailable") if sessions_total is None else str(sessions_total)
+    if codex:
+        ratio = f"{sessions_total / active:.2f}" if active and sessions_total is not None else None
+        second_metric_zh = f"每活跃日会话数 {ratio if ratio is not None else '暂无记录'}"
+        second_metric_en = (
+            f"{ratio} starts per active day"
+            if ratio is not None
+            else "starts per active day unavailable"
+        )
+    else:
+        commits_text = tr("暂无记录", "unavailable") if commits_total is None else str(commits_total)
+        second_metric_zh = f"本地提交 {commits_text} 次"
+        second_metric_en = (
+            f"local commits {commits_text}"
+            if commits_total is None
+            else f"{commits_total} local {'commit' if commits_total == 1 else 'commits'}"
+        )
     description = tr(
-        f"已记录 {active} 个活跃日，覆盖 {coverage} 个月。",
-        f"{active} recorded active {'day' if active == 1 else 'days'} across {coverage} {'month' if coverage == 1 else 'months'}.",
+        f"截至 {cutoff}，已记录 {active_text} 个活跃日（覆盖 {coverage} 个月），新会话 {sessions_text} 次，{second_metric_zh}。",
+        f"Through {cutoff}: {active_text} recorded active {'day' if active == 1 else 'days'} across {coverage} {'month' if coverage == 1 else 'months'}, "
+        + (
+            "new sessions unavailable"
+            if sessions_total is None
+            else f"{sessions_total} new {'session' if sessions_total == 1 else 'sessions'}"
+        )
+        + f", and {second_metric_en}.",
     )
     svg = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920" role="img">',
