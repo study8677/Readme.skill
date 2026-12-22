@@ -40,6 +40,11 @@ python3 skills/readme-skill/scripts/year_report.py --input output/months.json --
 | `sessions` | 新建会话总数。同一会话跨天继续使用只记一次 |
 | `commits` | 另行汇总的本地 Git 提交，独立于 AI 使用量。多个检出需去重 |
 
+当某个月的 `active_days` 和 `sessions` 都有记录时，`sessions` 必须不少于 `active_days`，且零值必须一致（两者同为 `0` 或同为正整数），否则脚本会因 `active_days and sessions disagree` 拒绝该文件。某项统计未知时请写 `null`，不要自行补 `0`。
+
+- 无效：`{"active_days": 2, "sessions": 1, "commits": null}`（会话数少于活跃天数）
+- 有效：`{"active_days": 1, "sessions": 2, "commits": null}`（修正后的计数）、`{"active_days": 0, "sessions": 0, "commits": null}`（确认无活动），或 `{"active_days": 2, "sessions": null, "commits": null}`（会话数未知）
+
 只有月度计数时，无法从各个工具的活跃天数推算跨工具的日期并集。请先按日期去重，或分工具出报告。不要把提示词、标题、账号、项目路径等写进 JSON。脚本会拒绝额外字段、负数、重复键、超出日期范围的计数及未来截止日。
 
 ### 方式二 · 仅统计 Codex 创建时间
