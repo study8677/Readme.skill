@@ -40,6 +40,11 @@ python3 skills/readme-skill/scripts/year_report.py --input output/months.json --
 | `sessions` | New sessions. A thread continued on another day still counts once |
 | `commits` | Independent local Git totals, deduplicated across checkouts |
 
+When both `active_days` and `sessions` are known for a month, `sessions` must be at least `active_days` and zero must agree (both `0` or both positive); otherwise the renderer rejects the file with `active_days and sessions disagree`. Use `null` for an unknown measurement rather than inventing `0`.
+
+- Invalid: `{"active_days": 2, "sessions": 1, "commits": null}` (fewer sessions than active days)
+- Valid: `{"active_days": 1, "sessions": 2, "commits": null}` (corrected counts), `{"active_days": 0, "sessions": 0, "commits": null}` (measured zero), or `{"active_days": 2, "sessions": null, "commits": null}` (unknown sessions)
+
 Monthly totals for separate tools cannot tell you how many days overlapped. Deduplicate dates first or report one tool at a time. Keep prompts, titles, accounts and project paths out of the JSON. The renderer rejects extra fields, duplicate keys, negative counts, impossible day counts and future cutoffs.
 
 ### Option 2 · Codex thread creation times only
