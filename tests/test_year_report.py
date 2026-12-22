@@ -474,11 +474,11 @@ class YearReportTests(unittest.TestCase):
             (
                 "en",
                 "Through 2026-12-12: 192 recorded active days across 12 months. "
-                "New sessions: 546. Local commits: 352.",
+                "New sessions: 546. Local commits: 352 (11 / 12 months recorded).",
             ),
             (
                 "zh",
-                "截至 2026-12-12：已记录 192 个活跃日，覆盖 12 个月。新会话：546。本地提交：352。",
+                "截至 2026-12-12：已记录 192 个活跃日，覆盖 12 个月。新会话：546。本地提交：352（有记录的月份 11 / 12）。",
             ),
         ):
             with self.subTest(case=f"demo_{locale}"):
@@ -512,13 +512,13 @@ class YearReportTests(unittest.TestCase):
         through, codex_rows = report.parse(monthly({"01": counts(2, 5, None)}, "2025-02-10"))
         en_codex = read_desc(report.poster(through, codex_rows, False, False, codex=True))
         self.assertIn("Through 2025-02-10:", en_codex)
-        self.assertIn("New sessions: 5.", en_codex)
+        self.assertIn("New sessions: 5 (1 / 2 months recorded).", en_codex)
         self.assertIn("Starts per active day: 2.50.", en_codex)
         self.assertNotIn("Local commits", en_codex)
 
         zh_codex = read_desc(report.poster(through, codex_rows, True, False, codex=True))
         self.assertIn("截至 2025-02-10：", zh_codex)
-        self.assertIn("新会话：5。", zh_codex)
+        self.assertIn("新会话：5（有记录的月份 1 / 2）。", zh_codex)
         self.assertIn("每活跃日会话数：2.50。", zh_codex)
         self.assertNotIn("本地提交", zh_codex)
 
@@ -533,6 +533,61 @@ class YearReportTests(unittest.TestCase):
         )
         self.assertIn("新会话：0。", zh_codex_zero)
         self.assertIn("每活跃日会话数：无记录。", zh_codex_zero)
+
+    def test_svg_desc_reports_partial_session_and_commit_coverage_independently(self):
+        def read_desc(svg_text):
+            svg = ElementTree.fromstring(svg_text)
+            desc = svg.find("{http://www.w3.org/2000/svg}desc")
+            self.assertIsNotNone(desc)
+            return desc.text or ""
+
+        # Identical headline totals (active=4, sessions=5, commits=2), different coverage.
+        through, full_rows = report.parse(monthly({"01": counts(3, 3, 2), "02": counts(1, 2, 0)}))
+        _, partial_both = report.parse(monthly({"01": counts(3, 5, 2), "02": counts(1, None, None)}))
+        _, partial_sessions = report.parse(monthly({"01": counts(3, 5, 2), "02": counts(1, None, 0)}))
+        _, partial_commits = report.parse(monthly({"01": counts(3, 3, 2), "02": counts(1, 2, None)}))
+
+        en_full = read_desc(report.poster(through, full_rows, False, False))
+        en_both = read_desc(report.poster(through, partial_both, False, False))
+        en_sessions = read_desc(report.poster(through, partial_sessions, False, False))
+        en_commits = read_desc(report.poster(through, partial_commits, False, False))
+
+        self.assertNotEqual(en_full, en_both)
+        self.assertIn("New sessions: 5. Local commits: 2.", en_full)
+        self.assertIn(
+            "New sessions: 5 (1 / 2 months recorded). Local commits: 2 (1 / 2 months recorded).",
+            en_both,
+        )
+        self.assertIn("New sessions: 5 (1 / 2 months recorded). Local commits: 2.", en_sessions)
+        self.assertIn("New sessions: 5. Local commits: 2 (1 / 2 months recorded).", en_commits)
+
+        zh_full = read_desc(report.poster(through, full_rows, True, False))
+        zh_both = read_desc(report.poster(through, partial_both, True, False))
+        zh_sessions = read_desc(report.poster(through, partial_sessions, True, False))
+        zh_commits = read_desc(report.poster(through, partial_commits, True, False))
+
+        self.assertNotEqual(zh_full, zh_both)
+        self.assertIn("新会话：5。本地提交：2。", zh_full)
+        self.assertIn("新会话：5（有记录的月份 1 / 2）。本地提交：2（有记录的月份 1 / 2）。", zh_both)
+        self.assertIn("新会话：5（有记录的月份 1 / 2）。本地提交：2。", zh_sessions)
+        self.assertIn("新会话：5。本地提交：2（有记录的月份 1 / 2）。", zh_commits)
+
+        # Codex mode reports partial session coverage without adding commit text.
+        en_codex_partial = read_desc(report.poster(through, partial_both, False, False, codex=True))
+        zh_codex_partial = read_desc(report.poster(through, partial_both, True, False, codex=True))
+        self.assertIn("New sessions: 5 (1 / 2 months recorded).", en_codex_partial)
+        self.assertIn("Starts per active day: 1.25.", en_codex_partial)
+        self.assertNotIn("Local commits", en_codex_partial)
+        self.assertIn("新会话：5（有记录的月份 1 / 2）。", zh_codex_partial)
+        self.assertIn("每活跃日会话数：1.25。", zh_codex_partial)
+        self.assertNotIn("本地提交", zh_codex_partial)
+
+        # Unavailable stays distinct from partial zero coverage.
+        _, partial_zero_missing = report.parse(monthly({"01": counts(0, 0, None), "02": counts(1, None, None)}))
+        en_zero = read_desc(report.poster(through, partial_zero_missing, False, False))
+        zh_zero = read_desc(report.poster(through, partial_zero_missing, True, False))
+        self.assertIn("New sessions: 0 (1 / 2 months recorded). Local commits: unavailable.", en_zero)
+        self.assertIn("新会话：0（有记录的月份 1 / 2）。本地提交：无记录。", zh_zero)
 
 
 if __name__ == "__main__":

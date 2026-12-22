@@ -200,8 +200,19 @@ def poster(through, rows, zh, demo, codex=False):
     if codex:
         source = tr("Codex 会话", "CODEX THREADS")
     active, coverage = stats(rows, "active_days")
-    sessions_total, _ = stats(rows, "sessions")
-    commits_total, _ = stats(rows, "commits")
+    sessions_total, sessions_count = stats(rows, "sessions")
+    commits_total, commits_count = stats(rows, "commits")
+    total_months = len(rows)
+    month_word = "month" if total_months == 1 else "months"
+
+    def partial_coverage(total, count):
+        if total is None or count >= total_months:
+            return ""
+        return tr(
+            f"（有记录的月份 {count} / {total_months}）",
+            f" ({count} / {total_months} {month_word} recorded)",
+        )
+
     if codex:
         ratio = f"{sessions_total / active:.2f}" if active and sessions_total is not None else None
         secondary_desc = tr(
@@ -210,12 +221,12 @@ def poster(through, rows, zh, demo, codex=False):
         )
     else:
         secondary_desc = tr(
-            f"本地提交：{'无记录' if commits_total is None else f'{commits_total:,}'}。",
-            f"Local commits: {'unavailable' if commits_total is None else f'{commits_total:,}'}.",
+            f"本地提交：{'无记录' if commits_total is None else f'{commits_total:,}'}{partial_coverage(commits_total, commits_count)}。",
+            f"Local commits: {'unavailable' if commits_total is None else f'{commits_total:,}'}{partial_coverage(commits_total, commits_count)}.",
         )
     sessions_desc = tr(
-        f"新会话：{'无记录' if sessions_total is None else f'{sessions_total:,}'}。",
-        f"New sessions: {'unavailable' if sessions_total is None else f'{sessions_total:,}'}.",
+        f"新会话：{'无记录' if sessions_total is None else f'{sessions_total:,}'}{partial_coverage(sessions_total, sessions_count)}。",
+        f"New sessions: {'unavailable' if sessions_total is None else f'{sessions_total:,}'}{partial_coverage(sessions_total, sessions_count)}.",
     )
     description = tr(
         f"截至 {through.isoformat()}：已记录 {active} 个活跃日，覆盖 {coverage} 个月。{sessions_desc}{secondary_desc}",
