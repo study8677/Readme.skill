@@ -589,6 +589,63 @@ class YearReportTests(unittest.TestCase):
         self.assertIn("New sessions: 0 (1 / 2 months recorded). Local commits: unavailable.", en_zero)
         self.assertIn("新会话：0（有记录的月份 1 / 2）。本地提交：无记录。", zh_zero)
 
+    def test_monthly_json_input_size_boundary(self):
+        script = ROOT / "skills/readme-skill/scripts/year_report.py"
+        payload = monthly({"01": counts(3, 5, 2), "02": counts(4, 6, 1)}, "2024-02-29")
+        base_bytes = payload.encode("utf-8")
+        self.assertLess(len(base_bytes), 65536)
+
+        exact_limit = self.directory / "exact_64kib.json"
+        exact_limit.write_bytes(base_bytes + (b" " * (65536 - len(base_bytes))))
+        self.assertEqual(exact_limit.stat().st_size, 65536)
+
+        over_limit = self.directory / "over_64kib.json"
+        over_limit.write_bytes(base_bytes + (b" " * (65537 - len(base_bytes))))
+        self.assertEqual(over_limit.stat().st_size, 65537)
+
+        ok_out = self.directory / "out_exact"
+        ok_proc = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--input",
+                str(exact_limit),
+                "--lang",
+                "en",
+                "--no-poster",
+                "--out",
+                str(ok_out),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+        md_path = ok_out / "year_20240229_en.md"
+        self.assertEqual(sorted(p.name for p in ok_out.iterdir()), ["year_20240229_en.md"])
+        md_text = md_path.read_text(encoding="utf-8")
+        self.assertIn("| 2024-01 | 3 | 5 | 2 |", md_text)
+        self.assertIn("| 2024-02 | 4 | 6 | 1 |", md_text)
+
+        fail_out = self.directory / "out_over"
+        fail_proc = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--input",
+                str(over_limit),
+                "--lang",
+                "en",
+                "--no-poster",
+                "--out",
+                str(fail_out),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(fail_proc.returncode, 0)
+        self.assertIn("expected a local JSON file up to 64 KiB", fail_proc.stderr)
+        self.assertFalse(fail_out.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
