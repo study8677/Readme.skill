@@ -20,6 +20,8 @@ python3 skills/readme-skill/scripts/year_report.py --demo
 
 将下面的**格式示例**换成自己的数字，保存为 `output/months.json`。日期为本地截止日，含当天。使用两位月份，允许跳过没有记录的月份。每行保留三个键，缺失值写 `null`，只有确认没有活动时才写 `0`。
 
+JSON 文件使用 UTF-8 编码，大小不得超过 64 KiB（65,536 字节，含上限）。三个计数字段均须为 `null` 或 0 到 999,999 之间的整数（含两端）。`active_days` 还不得超过该月的自然日数（截止月份只计至截止日，含当天）。
+
 ```json
 {
   "through": "2025-12-31",
