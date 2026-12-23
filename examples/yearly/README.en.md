@@ -20,6 +20,8 @@ The demo reads only the bundled synthetic counts. It never queries GitHub, sessi
 
 Replace these format examples with your own counts and save them as `output/months.json`. The local cutoff date is inclusive. Use two-digit month keys and omit months with no records. Keep all three fields for each included month. Use `null` for missing values and `0` only for a measured zero.
 
+Save the JSON as UTF-8, with a maximum file size of 64 KiB (65,536 bytes, inclusive). Each of the three count fields must be `null` or an integer from 0 to 999,999 inclusive. `active_days` must also be at most the number of calendar days in that month (through the cutoff day for the cutoff month).
+
 ```json
 {
   "through": "2025-12-31",
