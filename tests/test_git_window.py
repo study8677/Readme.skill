@@ -129,6 +129,39 @@ class GitWindowTests(unittest.TestCase):
         self.assertEqual(found.count(main_only_commit), 1)
         self.assertEqual(found.count(wt_commit), 1)
 
+    def test_shared_history_counted_once_across_worktrees(self):
+        now = datetime.now(timezone.utc)
+
+        def add(directory, name, lines, age):
+            (directory / name).write_text("line\n" * lines)
+            self.git("-C", str(directory), "add", name)
+            stamp = (now - timedelta(days=age)).isoformat()
+            self.git("-C", str(directory), "commit", "--quiet", "-m", name,
+                     GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
+
+        add(self.repo, "shared.txt", 3, 3)
+        worktree = self.directory / "linked-wt"
+        self.git("-C", str(self.repo), "worktree", "add", "--quiet", "-b", "wt-branch", str(worktree))
+        add(self.repo, "main.txt", 1, 2)
+        add(worktree, "branch.txt", 2, 1)
+        (worktree / "shared.txt").write_text("line\n" * 2)
+        add(worktree, "shared.txt", 2, 0)
+        # An unrelated clone holds the same hashes and must still be counted.
+        clone = self.directory / "clone"
+        self.git("clone", "--quiet", str(self.repo), str(clone))
+
+        def totals(*paths):
+            candidates = " ".join(shlex.quote(str(p)) for p in paths)
+            snippet = self.snippet.replace(shlex.quote(str(self.repo)), candidates, 1)
+            out = subprocess.run(["bash", "-e", "-c", snippet], env=self.env,
+                                 capture_output=True, text=True, check=True).stdout
+            rows = re.findall(r"^(\d+)\t(\d+)\t", out, re.M)
+            return (len(re.findall(r"^COMMIT\|", out, re.M)),
+                    sum(int(a) for a, _ in rows), sum(int(d) for _, d in rows))
+
+        self.assertEqual(totals(self.repo, worktree), (4, 6, 1))
+        self.assertEqual(totals(self.repo, worktree, clone), (6, 10, 1))
+
 
 if __name__ == "__main__":
     unittest.main()
