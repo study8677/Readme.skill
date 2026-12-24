@@ -75,6 +75,15 @@ class GitWindowTests(unittest.TestCase):
                 self.assertEqual(march, set(hashes[3:5]))
                 self.assertFalse(february & march)
 
+    def test_older_dated_descendant_does_not_hide_window_commits(self):
+        if subprocess.run(["git", "-C", str(self.repo), "log", "--since-as-filter=now", "--all"],
+                          env=self.env, capture_output=True).returncode:
+            self.skipTest("git log --since-as-filter needs Git 2.37+")
+        first = self.commit("2025-03-02 12:00:00 +0000")
+        self.commit("2025-02-05 12:00:00 +0000")
+        last = self.commit("2025-03-15 12:00:00 +0000")
+        self.assertEqual(self.query("2025-03-01", "2025-04-01"), {first, last})
+
     def test_default_annual_window(self):
         now = datetime.now(timezone.utc)
         self.commit((now - timedelta(days=500)).isoformat())
