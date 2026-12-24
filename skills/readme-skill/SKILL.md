@@ -1037,9 +1037,14 @@ else
   GIT_BEFORE="now"
 fi
 
+seen_roots=""
 for path in <candidate-paths>; do
-  git -C "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1 || continue
-  git -C "$path" log --since="$GIT_SINCE" --before="$GIT_BEFORE" --author="$me" \
+  root=$(git -C "$path" rev-parse --show-toplevel 2>/dev/null) || continue
+  case "$seen_roots" in
+    *"|$root|"*) continue ;;
+  esac
+  seen_roots="$seen_roots|$root|"
+  git -C "$root" log --since="$GIT_SINCE" --before="$GIT_BEFORE" --author="$me" \
       --numstat --no-renames --pretty=format:'COMMIT|%H|%aI'
 done
 ```
