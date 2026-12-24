@@ -1023,7 +1023,11 @@ Plain `--since` stops walking history at the first commit that is too old, so it
 misses in-window commits behind it when commit timestamps are not monotonic
 (rebases, cherry-picks, skewed clocks). `--since-as-filter` (Git 2.37+) checks
 every commit instead, at the cost of walking the whole history; older Git falls
-back to `--since`:
+back to `--since`.
+
+Linked worktrees of one repository share history. Run the log for every worktree
+(each branch may hold unique commits), then keep each commit and its numstat rows
+only once per shared Git directory:
 
 ```bash
 me=$(git config --global user.email)
@@ -1050,11 +1054,16 @@ for path in <candidate-paths>; do
     *"|$root|"*) continue ;;
   esac
   seen_roots="$seen_roots|$root|"
+  common=$(cd "$root" && cd "$(git rev-parse --git-common-dir)" && pwd -P) || continue
+  echo "REPO|$common"
   since_opt=--since
   git -C "$root" log -1 --since-as-filter=now >/dev/null 2>&1 && since_opt=--since-as-filter
   git -C "$root" log "$since_opt=$GIT_SINCE" --before="$GIT_BEFORE" --author="$me" \
-      --numstat --no-renames --pretty=format:'COMMIT|%H|%aI'
-done
+      --numstat --no-renames --pretty=tformat:'COMMIT|%H|%aI'
+done | awk -F'|' '
+  /^REPO\|/   { repo = $0; next }
+  /^COMMIT\|/ { keep = !seen[repo, $2]++ }
+  keep'
 ```
 
 Aggregate:
