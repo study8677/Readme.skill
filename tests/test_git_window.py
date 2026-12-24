@@ -84,6 +84,42 @@ class GitWindowTests(unittest.TestCase):
         # Keep the existing relative annual bounds, independently of requested dates.
         self.assertIn('GIT_SINCE="1.year.ago"\n  GIT_BEFORE="now"', self.snippet)
 
+    def test_nested_subdir_and_linked_worktree_deduplicated(self):
+        now = datetime.now(timezone.utc)
+        self.commit((now - timedelta(days=3)).isoformat())
+        subdir = self.repo / "src"
+        subdir.mkdir()
+
+        worktree = self.directory / "linked-wt"
+        self.git("-C", str(self.repo), "worktree", "add", "--quiet", "-b", "wt-branch", str(worktree))
+        main_only_commit = self.commit((now - timedelta(days=2)).isoformat())
+        self.git(
+            "-C",
+            str(worktree),
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "worktree commit",
+            GIT_AUTHOR_DATE=(now - timedelta(days=1)).isoformat(),
+            GIT_COMMITTER_DATE=(now - timedelta(days=1)).isoformat(),
+        )
+        wt_commit = self.git("-C", str(worktree), "rev-parse", "HEAD")
+
+        candidates = " ".join(shlex.quote(str(p)) for p in (self.repo, subdir, worktree))
+        section = (ROOT / "skills/readme-skill/SKILL.md").read_text().split(
+            "## Step 5 —", 1
+        )[1].split("## Step 6", 1)[0]
+        snippet = re.search(r"```bash\n(.*?)\n```", section, re.S).group(1)
+        snippet = snippet.replace("<candidate-paths>", candidates)
+
+        result = subprocess.run(
+            ["bash", "-e", "-c", snippet], env=dict(self.env), capture_output=True, text=True, check=True
+        )
+        found = re.findall(r"COMMIT\|([0-9a-f]+)\|", result.stdout)
+        self.assertEqual(found.count(main_only_commit), 1)
+        self.assertEqual(found.count(wt_commit), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
