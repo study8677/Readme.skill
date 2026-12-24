@@ -1038,7 +1038,7 @@ else
 fi
 
 for path in <candidate-paths>; do
-  [ -d "$path/.git" ] || continue
+  git -C "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1 || continue
   git -C "$path" log --since="$GIT_SINCE" --before="$GIT_BEFORE" --author="$me" \
       --numstat --no-renames --pretty=format:'COMMIT|%H|%aI'
 done
