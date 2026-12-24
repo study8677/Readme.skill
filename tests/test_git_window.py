@@ -1,0 +1,89 @@
+"""Exercise only the documented Git snippet against isolated synthetic history."""
+
+import os
+import re
+import shlex
+import subprocess
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class GitWindowTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        config = self.directory / "gitconfig"
+        config.write_text("[user]\n name = Synthetic User\n email = synthetic@example.invalid\n")
+        self.env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self.directory),
+            "XDG_CONFIG_HOME": str(self.directory),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": str(config),
+            "TZ": "UTC",
+        }
+        self.repo = self.directory / "synthetic repo"
+        self.git("init", "--quiet", str(self.repo))
+        section = (ROOT / "skills/readme-skill/SKILL.md").read_text().split(
+            "## Step 5 —", 1
+        )[1].split("## Step 6", 1)[0]
+        self.snippet = re.search(r"```bash\n(.*?)\n```", section, re.S).group(1)
+        # Supply one synthetic candidate directly; never run discovery or read user logs.
+        self.snippet = self.snippet.replace("<candidate-paths>", shlex.quote(str(self.repo)))
+
+    def git(self, *args, **env):
+        return subprocess.run(
+            ["git", *args], env=dict(self.env, **env), capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    def commit(self, stamp):
+        self.git("-C", str(self.repo), "commit", "--quiet", "--allow-empty", "-m", "synthetic",
+                 GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
+        return self.git("-C", str(self.repo), "rev-parse", "HEAD")
+
+    def query(self, start=None, end=None):
+        env = dict(self.env)
+        if start is not None:
+            env.update(WINDOW_REQUESTED="1", REPORT_START=start, REPORT_END_EXCL=end)
+        result = subprocess.run(
+            ["bash", "-e", "-c", self.snippet], env=env, capture_output=True, text=True, check=True
+        )
+        return set(re.findall(r"^COMMIT\|([0-9a-f]+)\|", result.stdout, re.M))
+
+    def test_exact_boundaries_and_adjacent_windows(self):
+        for tz, offset in (("UTC", "+0000"), ("Asia/Shanghai", "+0800"),
+                           ("America/Los_Angeles", "-0800")):
+            with self.subTest(timezone=tz):
+                self.env["TZ"] = tz
+                # Use distinct years so each timezone has its own boundary commits.
+                year = 2024 + ("UTC", "Asia/Shanghai", "America/Los_Angeles").index(tz)
+                stamps = [f"{year}-01-31 23:59:59", f"{year}-02-01 00:00:00",
+                          f"{year}-02-28 23:59:59", f"{year}-03-01 00:00:00",
+                          f"{year}-03-01 00:00:01", f"{year}-04-01 00:00:00"]
+                hashes = [
+                    self.commit(f"{stamp} {'-0700' if tz == 'America/Los_Angeles' and '-04-' in stamp else offset}")
+                    for stamp in stamps
+                ]
+                february = self.query(f"{year}-02-01", f"{year}-03-01")
+                march = self.query(f"{year}-03-01", f"{year}-04-01")
+                self.assertEqual(february, set(hashes[1:3]))
+                self.assertEqual(march, set(hashes[3:5]))
+                self.assertFalse(february & march)
+
+    def test_default_annual_window(self):
+        now = datetime.now(timezone.utc)
+        self.commit((now - timedelta(days=500)).isoformat())
+        recent = self.commit((now - timedelta(days=2)).isoformat())
+        self.commit((now + timedelta(days=2)).isoformat())
+        self.assertEqual(self.query(), {recent})
+        # Keep the existing relative annual bounds, independently of requested dates.
+        self.assertIn('GIT_SINCE="1.year.ago"\n  GIT_BEFORE="now"', self.snippet)
+
+
+if __name__ == "__main__":
+    unittest.main()

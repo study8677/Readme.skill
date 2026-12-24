@@ -1015,14 +1015,23 @@ Dedupe the union before running git checks.
 
 For each path that's a git repo, count the **current user's** commits in the
 current report window. Default profile mode uses the past year; monthly/range
-mode uses `REPORT_START..REPORT_END_EXCL`:
+mode uses `[REPORT_START, REPORT_END_EXCL)`. Git's `--before` bound is
+inclusive, so use the preceding second (Git commit timestamps have second
+precision) to exclude the end-date midnight:
 
 ```bash
 me=$(git config --global user.email)
 
 if [ "${WINDOW_REQUESTED:-0}" = "1" ]; then
   GIT_SINCE="$REPORT_START 00:00:00"
-  GIT_BEFORE="$REPORT_END_EXCL 00:00:00"
+  GIT_BEFORE=$(python3 - "$REPORT_END_EXCL" <<'PYEND'
+from datetime import datetime, timedelta
+import sys
+
+end = datetime.fromisoformat(sys.argv[1])
+print((end - timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S"))
+PYEND
+  )
 else
   GIT_SINCE="1.year.ago"
   GIT_BEFORE="now"
