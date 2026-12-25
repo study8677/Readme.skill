@@ -338,12 +338,14 @@ $SQ "SELECT COALESCE(NULLIF(reasoning_effort,''),'unspecified'), COUNT(*) \
 $SQ "SELECT cwd, COUNT(*), SUM(tokens_used) FROM threads \
      WHERE cwd != '' GROUP BY cwd ORDER BY 2 DESC LIMIT 15;"
 
+# Calendar buckets use the local timezone, matching the CLI timeline and active days.
+# Keep time-window filters on the original Unix-second created_at values.
 # Hour-of-day heatmap
-$SQ "SELECT strftime('%H', datetime(created_at,'unixepoch')), COUNT(*) \
+$SQ "SELECT strftime('%H', datetime(created_at,'unixepoch','localtime')), COUNT(*) \
      FROM threads GROUP BY 1 ORDER BY 1;"
 
 # Day-of-activity timeseries
-$SQ "SELECT date(created_at,'unixepoch'), COUNT(*) FROM threads GROUP BY 1;"
+$SQ "SELECT date(created_at,'unixepoch','localtime'), COUNT(*) FROM threads GROUP BY 1;"
 
 # Sample titles + first user messages for keyword extraction (titles only — no body)
 $SQ "SELECT title FROM threads WHERE title != '' ORDER BY created_at DESC LIMIT 200;"
@@ -357,7 +359,7 @@ $SQ "SELECT cli_version, COUNT(*) FROM threads WHERE cli_version != '' \
 # --- 以下为 v2.0 新增查询 ---
 
 # 月度聚合（Evolution 曲线用）
-$SQ "SELECT strftime('%Y-%m', datetime(created_at,'unixepoch')), COUNT(*), \
+$SQ "SELECT strftime('%Y-%m', datetime(created_at,'unixepoch','localtime')), COUNT(*), \
      SUM(tokens_used), COALESCE(NULLIF(model,''),'unknown') \
      FROM threads GROUP BY 1,4 ORDER BY 1,3 DESC;"
 
