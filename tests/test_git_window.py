@@ -17,14 +17,14 @@ class GitWindowTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
-        config = self.directory / "gitconfig"
-        config.write_text("[user]\n name = Synthetic User\n email = synthetic@example.invalid\n")
+        self.gitconfig = self.directory / "gitconfig"
+        self.gitconfig.write_text("[user]\n name = Synthetic User\n email = synthetic@example.invalid\n")
         self.env = {
             "PATH": os.environ["PATH"],
             "HOME": str(self.directory),
             "XDG_CONFIG_HOME": str(self.directory),
             "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": str(config),
+            "GIT_CONFIG_GLOBAL": str(self.gitconfig),
             "TZ": "UTC",
         }
         self.repo = self.directory / "synthetic repo"
@@ -41,19 +41,24 @@ class GitWindowTests(unittest.TestCase):
             ["git", *args], env=dict(self.env, **env), capture_output=True, text=True, check=True
         ).stdout.strip()
 
-    def commit(self, stamp):
-        self.git("-C", str(self.repo), "commit", "--quiet", "--allow-empty", "-m", "synthetic",
-                 GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
+    def commit(self, stamp, author=None):
+        args = ["-C", str(self.repo), "commit", "--quiet", "--allow-empty", "-m", "synthetic"]
+        if author is not None:
+            args.extend(["--author", author])
+        self.git(*args, GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
         return self.git("-C", str(self.repo), "rev-parse", "HEAD")
 
-    def query(self, start=None, end=None):
+    def run_snippet(self, start=None, end=None):
         env = dict(self.env)
         if start is not None:
             env.update(WINDOW_REQUESTED="1", REPORT_START=start, REPORT_END_EXCL=end)
-        result = subprocess.run(
+        return subprocess.run(
             ["bash", "-e", "-c", self.snippet], env=env, capture_output=True, text=True, check=True
-        )
-        return set(re.findall(r"^COMMIT\|([0-9a-f]+)\|", result.stdout, re.M))
+        ).stdout
+
+    def query(self, start=None, end=None):
+        stdout = self.run_snippet(start, end)
+        return set(re.findall(r"^COMMIT\|([0-9a-f]+)\|", stdout, re.M))
 
     def test_exact_boundaries_and_adjacent_windows(self):
         for tz, offset in (("UTC", "+0000"), ("Asia/Shanghai", "+0800"),
@@ -161,6 +166,36 @@ class GitWindowTests(unittest.TestCase):
 
         self.assertEqual(totals(self.repo, worktree), (4, 6, 1))
         self.assertEqual(totals(self.repo, worktree, clone), (6, 10, 1))
+
+    def test_author_filter_matches_configured_email_literally(self):
+        self.gitconfig.write_text("[user]\n name = Dev One\n email = dev.one@example.invalid\n")
+        self.commit("2025-05-31 23:59:59 +0000")
+        in_window_match = self.commit("2025-06-10 12:00:00 +0000")
+        self.commit("2025-06-11 12:00:00 +0000", author="Dev X <devXone@example.invalid>")
+        self.commit("2025-06-12 12:00:00 +0000", author="Other <sub.dev.one@example.invalid>")
+        self.assertEqual(self.query("2025-06-01", "2025-07-01"), {in_window_match})
+
+        self.gitconfig.write_text("[user]\n name = Dev Plus\n email = dev+one@example.invalid\n")
+        plus_match = self.commit("2025-06-15 12:00:00 +0000")
+        self.commit("2025-06-16 12:00:00 +0000", author="Plain <devone@example.invalid>")
+        self.assertEqual(self.query("2025-06-01", "2025-07-01"), {plus_match})
+
+    def test_missing_or_unusable_email_reports_attribution_unavailable(self):
+        self.commit("2025-06-10 12:00:00 +0000", author="Dev One <dev.one@example.invalid>")
+        self.commit("2025-06-11 12:00:00 +0000", author="Dev X <devXone@example.invalid>")
+        self.commit("2025-06-12 12:00:00 +0000", author="Dev Two <dev.two@example.invalid>")
+
+        cases = (
+            ("missing", "[user]\n name = No Email\n"),
+            ("empty", "[user]\n name = Empty Email\n email = \n"),
+            ("invalid", "[user]\n name = Bad Email\n email = not-an-email\n"),
+        )
+        for label, cfg in cases:
+            with self.subTest(config=label):
+                self.gitconfig.write_text(cfg)
+                output = self.run_snippet("2025-06-01", "2025-07-01")
+                self.assertIn("ATTRIBUTION_UNAVAILABLE|", output)
+                self.assertEqual(re.findall(r"^COMMIT\|", output, re.M), [])
 
 
 if __name__ == "__main__":
