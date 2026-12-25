@@ -959,7 +959,7 @@ if sys.argv[1] == "1":
     # Interpret each midnight in local time; its UTC offset can change mid-window.
     start, end = (datetime.fromisoformat(day).astimezone(timezone.utc) for day in sys.argv[2:])
     # contributionsCollection includes its 'to' instant. Exclude the next local day.
-    end -= timedelta(microseconds=1)
+    end -= timedelta(seconds=1)
 else:
     end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     start = end - timedelta(days=365)
