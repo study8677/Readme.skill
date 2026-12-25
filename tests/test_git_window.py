@@ -177,6 +177,7 @@ class GitWindowTests(unittest.TestCase):
 
         self.gitconfig.write_text("[user]\n name = Dev Plus\n email = dev+one@example.invalid\n")
         plus_match = self.commit("2025-06-15 12:00:00 +0000")
+        self.commit("2025-07-01 00:00:00 +0000")
         self.commit("2025-06-16 12:00:00 +0000", author="Plain <devone@example.invalid>")
         self.assertEqual(self.query("2025-06-01", "2025-07-01"), {plus_match})
 
