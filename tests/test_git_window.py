@@ -41,11 +41,11 @@ class GitWindowTests(unittest.TestCase):
             ["git", *args], env=dict(self.env, **env), capture_output=True, text=True, check=True
         ).stdout.strip()
 
-    def commit(self, stamp, author=None):
+    def commit(self, stamp, author=None, committer_stamp=None):
         args = ["-C", str(self.repo), "commit", "--quiet", "--allow-empty", "-m", "synthetic"]
         if author is not None:
             args.extend(["--author", author])
-        self.git(*args, GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
+        self.git(*args, GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=committer_stamp or stamp)
         return self.git("-C", str(self.repo), "rev-parse", "HEAD")
 
     def run_snippet(self, start=None, end=None):
@@ -79,6 +79,41 @@ class GitWindowTests(unittest.TestCase):
                 self.assertEqual(february, set(hashes[1:3]))
                 self.assertEqual(march, set(hashes[3:5]))
                 self.assertFalse(february & march)
+
+    def test_window_and_emitted_timestamp_use_committer_time(self):
+        december_author = self.commit("2024-12-28 12:00:00 +0000",
+                                      committer_stamp="2025-01-03 12:00:00 +0000")
+        january_author = self.commit("2025-01-30 12:00:00 +0000",
+                                     committer_stamp="2025-02-04 12:00:00 +0000")
+        reverse_order = self.commit("2025-02-08 12:00:00 +0000",
+                                    committer_stamp="2025-01-31 23:59:59 +0000")
+        expected = (
+            ("2024-12-01", "2025-01-01", {}),
+            ("2025-01-01", "2025-02-01", {
+                december_author: "2025-01-03T12:00:00+00:00",
+                reverse_order: "2025-01-31T23:59:59+00:00",
+            }),
+            ("2025-02-01", "2025-03-01", {
+                january_author: "2025-02-04T12:00:00+00:00",
+            }),
+        )
+        for start, end, rows in expected:
+            with self.subTest(start=start):
+                result = self.run_snippet(start, end)
+                actual = {
+                    commit: stamp.replace("Z", "+00:00")
+                    for commit, stamp in re.findall(r"^COMMIT\|([0-9a-f]+)\|([^\n]+)$", result, re.M)
+                }
+                self.assertEqual(actual, rows)
+
+    def test_emitted_timestamp_preserves_committer_offset(self):
+        self.env["TZ"] = "Asia/Shanghai"
+        commit = self.commit("2025-01-30 12:00:00 +0000",
+                             committer_stamp="2025-01-31 21:30:00 +0530")
+        # At exactly February 1 report-local midnight, despite the stored date.
+        self.assertEqual(self.query("2025-01-01", "2025-02-01"), set())
+        result = self.run_snippet("2025-02-01", "2025-03-01")
+        self.assertIn(f"COMMIT|{commit}|2025-01-31T21:30:00+05:30", result.splitlines())
 
     def test_older_dated_descendant_does_not_hide_window_commits(self):
         if subprocess.run(["git", "-C", str(self.repo), "log", "--since-as-filter=now", "--all"],
