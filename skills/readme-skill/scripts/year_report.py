@@ -377,7 +377,7 @@ def main(argv=None):
             path = DEMO if args.demo else args.input
             if not path.is_file() or path.stat().st_size > 65536:
                 raise ValueError("expected a local JSON file up to 64 KiB")
-            through, rows = parse(path.read_text(encoding="utf-8"), today=None if args.demo else date.today())
+            through, rows = parse(path.read_text(encoding="utf-8-sig"), today=None if args.demo else date.today())
             prefix = "demo_" if args.demo else ""
         stem = prefix + "year_" + through.isoformat().replace("-", "")
         outputs = {}
