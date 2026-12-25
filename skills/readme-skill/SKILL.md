@@ -1045,6 +1045,11 @@ mode uses `[REPORT_START, REPORT_END_EXCL)`. Git's `--before` bound is
 inclusive, so use the preceding second (Git commit timestamps have second
 precision) to exclude the end-date midnight.
 
+Git's time filters use the committer timestamp, not the author timestamp. Use
+that same timestamp in the emitted COMMIT rows (`%cI`, preserving its original
+offset), converting to the report's local timezone when assigning calendar days
+or months. Author email matching remains unchanged.
+
 Plain `--since` stops walking history at the first commit that is too old, so it
 misses in-window commits behind it when commit timestamps are not monotonic
 (rebases, cherry-picks, skewed clocks). `--since-as-filter` (Git 2.37+) checks
@@ -1091,7 +1096,7 @@ else
     git -C "$root" log -1 --since-as-filter=now >/dev/null 2>&1 && since_opt=--since-as-filter
     git -C "$root" log "$since_opt=$GIT_SINCE" --before="$GIT_BEFORE" \
         --fixed-strings --author="<$me>" \
-        --numstat --no-renames --pretty=tformat:'COMMIT|%H|%aI'
+        --numstat --no-renames --pretty=tformat:'COMMIT|%H|%cI'
   done | awk -F'|' '
     /^REPO\|/   { repo = $0; next }
     /^COMMIT\|/ { keep = !seen[repo, $2]++ }
@@ -1103,7 +1108,8 @@ Aggregate:
 - If `ATTRIBUTION_UNAVAILABLE|` is emitted, record local Git attribution as unavailable (`null`) instead of counting commits across all authors
 - `commits` (count of `COMMIT|` lines)
 - `additions`, `deletions` (sum the numstat columns)
-- `last_commit_iso`
+- `last_commit_iso` (latest included committer timestamp, comparing instants rather
+  than ISO strings or log order; unavailable if there are no included commits)
 - Per-extension LOC (count `+` `-` per file extension → top 10 languages)
 
 ---
