@@ -1056,7 +1056,9 @@ Linked worktrees of one repository share history. Run the log for every worktree
 only once per shared Git directory:
 
 ```bash
-me=$(git config --global user.email)
+me=$(git config --global user.email 2>/dev/null || true)
+me=${me#"${me%%[![:space:]]*}"}
+me=${me%"${me##*[![:space:]]}"}
 
 if [ "${WINDOW_REQUESTED:-0}" = "1" ]; then
   GIT_SINCE="$REPORT_START 00:00:00"
@@ -1073,26 +1075,32 @@ else
   GIT_BEFORE="now"
 fi
 
-seen_roots=""
-for path in <candidate-paths>; do
-  root=$(git -C "$path" rev-parse --show-toplevel 2>/dev/null) || continue
-  case "$seen_roots" in
-    *"|$root|"*) continue ;;
-  esac
-  seen_roots="$seen_roots|$root|"
-  common=$(cd "$root" && cd "$(git rev-parse --git-common-dir)" && pwd -P) || continue
-  echo "REPO|$common"
-  since_opt=--since
-  git -C "$root" log -1 --since-as-filter=now >/dev/null 2>&1 && since_opt=--since-as-filter
-  git -C "$root" log "$since_opt=$GIT_SINCE" --before="$GIT_BEFORE" --author="$me" \
-      --numstat --no-renames --pretty=tformat:'COMMIT|%H|%aI'
-done | awk -F'|' '
-  /^REPO\|/   { repo = $0; next }
-  /^COMMIT\|/ { keep = !seen[repo, $2]++ }
-  keep'
+if [ -z "$me" ] || [[ "$me" != ?*@?* ]] || [[ "$me" == *[[:space:]\<\>]* ]]; then
+  echo "ATTRIBUTION_UNAVAILABLE|No usable git user.email configured; skipping local Git attribution."
+else
+  seen_roots=""
+  for path in <candidate-paths>; do
+    root=$(git -C "$path" rev-parse --show-toplevel 2>/dev/null) || continue
+    case "$seen_roots" in
+      *"|$root|"*) continue ;;
+    esac
+    seen_roots="$seen_roots|$root|"
+    common=$(cd "$root" && cd "$(git rev-parse --git-common-dir)" && pwd -P) || continue
+    echo "REPO|$common"
+    since_opt=--since
+    git -C "$root" log -1 --since-as-filter=now >/dev/null 2>&1 && since_opt=--since-as-filter
+    git -C "$root" log "$since_opt=$GIT_SINCE" --before="$GIT_BEFORE" \
+        --fixed-strings --author="<$me>" \
+        --numstat --no-renames --pretty=tformat:'COMMIT|%H|%aI'
+  done | awk -F'|' '
+    /^REPO\|/   { repo = $0; next }
+    /^COMMIT\|/ { keep = !seen[repo, $2]++ }
+    keep'
+fi
 ```
 
 Aggregate:
+- If `ATTRIBUTION_UNAVAILABLE|` is emitted, record local Git attribution as unavailable (`null`) instead of counting commits across all authors
 - `commits` (count of `COMMIT|` lines)
 - `additions`, `deletions` (sum the numstat columns)
 - `last_commit_iso`
