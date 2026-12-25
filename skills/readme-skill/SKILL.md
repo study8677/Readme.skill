@@ -702,19 +702,43 @@ find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -name '*.metadata.json' -type f 2>/dev/
   | grep -E "/$AG_UUID_RE/[^/]+\.metadata\.json$" \
   | xargs -r jq -r '.artifactType // "unknown"' | sort | uniq -c | sort -rn
 
-# Activity by day from metadata updatedAt
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -name '*.metadata.json' -type f 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+\.metadata\.json$" \
-  | xargs -r jq -r '.updatedAt // empty' \
-  | cut -c1-10 | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' \
-  | sort | uniq -c
+# Activity by local day and month from metadata updatedAt
+python3 - "$AG_BRAIN" "$AG_UUID_RE" "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
+from collections import Counter
+from datetime import date, datetime
+import json
+from pathlib import Path
+import re
+import sys
 
-# Monthly activity for Evolution curve
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -name '*.metadata.json' -type f 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+\.metadata\.json$" \
-  | xargs -r jq -r '.updatedAt // empty' \
-  | cut -c1-7 | grep -E '^[0-9]{4}-[0-9]{2}$' \
-  | sort | uniq -c
+brain, uuid_pattern, window_requested, start, end = sys.argv[1:]
+window = (date.fromisoformat(start), date.fromisoformat(end)) if window_requested == "1" else None
+days = Counter()
+months = Counter()
+for path in Path(brain).glob("*/*.metadata.json"):
+    if not re.fullmatch(uuid_pattern, path.parent.name) or path.parent.is_symlink() or path.is_symlink():
+        continue
+    try:
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        timestamp = metadata.get("updatedAt") if isinstance(metadata, dict) else None
+        if not isinstance(timestamp, str):
+            continue
+        stamp = datetime.fromisoformat(timestamp[:-1] + "+00:00" if timestamp.endswith("Z") else timestamp)
+        if stamp.tzinfo is None:
+            continue
+        local_day = stamp.astimezone().date()
+    except (OSError, OverflowError, ValueError):
+        continue
+    if window is not None and not window[0] <= local_day < window[1]:
+        continue
+    days[local_day.isoformat()] += 1
+    months[local_day.isoformat()[:7]] += 1
+
+for label, buckets in (("By day", days), ("By month", months)):
+    print(label)
+    for key, count in sorted(buckets.items()):
+        print(count, key)
+PY
 
 # Summaries for topic extraction; do not quote full text in the README
 find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -name '*.metadata.json' -type f 2>/dev/null \
@@ -758,9 +782,9 @@ find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -type f \
 Compute:
 - `antigravity_tasks` = count of `brain/<uuid>/` directories.
 - `antigravity_artifacts_by_type` = counts by `artifactType`.
-- `antigravity_active_days` = unique dates from valid `updatedAt` values.
-- `antigravity_first_active` / `antigravity_last_active` = min/max valid `updatedAt` dates.
-- `antigravity_monthly_activity` = monthly counts from valid `updatedAt` values.
+- `antigravity_active_days` = unique local dates from valid `updatedAt` timestamps with an offset.
+- `antigravity_first_active` / `antigravity_last_active` = min/max of those local dates.
+- `antigravity_monthly_activity` = counts grouped by the month of each local date.
 - `antigravity_topics` = metadata summaries + markdown headings + checkbox section labels, used only for keywords and high-level themes.
 - `antigravity_text_files` = count of eligible Antigravity text artifact files.
 - `antigravity_text_chars` = total character count across eligible Antigravity text artifacts.
