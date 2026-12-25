@@ -1075,7 +1075,7 @@ else
   GIT_BEFORE="now"
 fi
 
-if [ -z "$me" ] || [[ "$me" != ?*@?* ]] || [[ "$me" == *[[:space:]\<\>]* ]]; then
+if [ -z "$me" ] || [[ "$me" != ?*@?* ]] || [[ "$me" == *@*@* ]] || [[ "$me" == *[[:space:]\<\>]* ]]; then
   echo "ATTRIBUTION_UNAVAILABLE|No usable git user.email configured; skipping local Git attribution."
 else
   seen_roots=""

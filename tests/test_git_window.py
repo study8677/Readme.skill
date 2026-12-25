@@ -177,8 +177,14 @@ class GitWindowTests(unittest.TestCase):
 
         self.gitconfig.write_text("[user]\n name = Dev Plus\n email = dev+one@example.invalid\n")
         plus_match = self.commit("2025-06-15 12:00:00 +0000")
+        self.commit("2025-07-01 00:00:00 +0000")
         self.commit("2025-06-16 12:00:00 +0000", author="Plain <devone@example.invalid>")
         self.assertEqual(self.query("2025-06-01", "2025-07-01"), {plus_match})
+
+        self.gitconfig.write_text("[user]\n name = Absent Dev\n email = absent@example.invalid\n")
+        absent_output = self.run_snippet("2025-06-01", "2025-07-01")
+        self.assertNotIn("ATTRIBUTION_UNAVAILABLE|", absent_output)
+        self.assertEqual(re.findall(r"^COMMIT\|", absent_output, re.M), [])
 
     def test_missing_or_unusable_email_reports_attribution_unavailable(self):
         self.commit("2025-06-10 12:00:00 +0000", author="Dev One <dev.one@example.invalid>")
@@ -189,6 +195,8 @@ class GitWindowTests(unittest.TestCase):
             ("missing", "[user]\n name = No Email\n"),
             ("empty", "[user]\n name = Empty Email\n email = \n"),
             ("invalid", "[user]\n name = Bad Email\n email = not-an-email\n"),
+            ("double_at", "[user]\n name = Double At\n email = dev@@example.invalid\n"),
+            ("multiple_at", "[user]\n name = Multiple At\n email = dev@extra@example.invalid\n"),
         )
         for label, cfg in cases:
             with self.subTest(config=label):
