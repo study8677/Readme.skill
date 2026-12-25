@@ -135,14 +135,24 @@ rollback_aside="$HOME/.claude/readme-skill-rollback-$(date +%Y%m%d%H%M%S)"
 test ! -L "$backup" &&
 test -d "$backup" &&
 test -f "$backup/SKILL.md" &&
-test -f "$backup/scripts/year_report.py" &&
+{
+  test -f "$backup/scripts/year_report.py" ||
+  { test ! -L "$backup/SKILL.md" &&
+    python3 -c '
+import hashlib, sys
+from pathlib import Path
+
+digest = hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()
+sys.exit(digest != "25ecded90f7fbfffa82648416bdad288bcb6c4f1300ed2660909c5eec4ae01da")
+' "$backup/SKILL.md"; }
+} &&
 test ! -e "$rollback_aside" &&
 { test ! -e "$target" || mv "$target" "$rollback_aside"; } &&
 mv "$backup" "$target" &&
 echo "Rolled back to $backup (previous install moved to $rollback_aside)"
 ```
 
-If `"$backup"` is missing, is a symlink, or does not contain the expected skill files, the command stops without modifying `"$target"`. Delete the backup and rollback directories once you no longer need them.
+The v2.5.1 skill directory contained only `SKILL.md`. The command uses Python 3 to verify an exact copy of that release file before allowing a rollback without the annual renderer. If `"$backup"` is missing, is a symlink, or does not contain the expected skill files, the command stops without modifying `"$target"`. Delete the backup and rollback directories once you no longer need them.
 
 ## 🎬 Use it
 

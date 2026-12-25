@@ -135,14 +135,24 @@ rollback_aside="$HOME/.claude/readme-skill-rollback-$(date +%Y%m%d%H%M%S)"
 test ! -L "$backup" &&
 test -d "$backup" &&
 test -f "$backup/SKILL.md" &&
-test -f "$backup/scripts/year_report.py" &&
+{
+  test -f "$backup/scripts/year_report.py" ||
+  { test ! -L "$backup/SKILL.md" &&
+    python3 -c '
+import hashlib, sys
+from pathlib import Path
+
+digest = hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()
+sys.exit(digest != "25ecded90f7fbfffa82648416bdad288bcb6c4f1300ed2660909c5eec4ae01da")
+' "$backup/SKILL.md"; }
+} &&
 test ! -e "$rollback_aside" &&
 { test ! -e "$target" || mv "$target" "$rollback_aside"; } &&
 mv "$backup" "$target" &&
 echo "Rolled back to $backup (previous install moved to $rollback_aside)"
 ```
 
-如果 `"$backup"` 不存在、是软链接或缺少预期的技能文件，命令会直接中止且保持 `"$target"` 原样；确认无需保留后再删除备份和回退移出的目录。
+v2.5.1 版的技能目录只有 `SKILL.md`。如果备份中没有年报脚本，命令会用 Python 3 校验该文件与 v2.5.1 发布版完全一致，再允许回退。如果 `"$backup"` 不存在、是软链接或缺少预期的技能文件，命令会直接中止且保持 `"$target"` 原样；确认无需保留后再删除备份和回退移出的目录。
 
 ## 🎬 怎么用
 
