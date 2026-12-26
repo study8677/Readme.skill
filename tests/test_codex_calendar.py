@@ -20,7 +20,7 @@ def timestamp(value):
 
 class CodexCalendarTests(unittest.TestCase):
     def query(self, prefix, window=False):
-        queries = re.findall(r'\$SQ "(SELECT.*?)"', SKILL.read_text(encoding="utf-8"), re.DOTALL)
+        queries = re.findall(r'readme_sqlite "\$CODEX_DB" "(SELECT.*?)"', SKILL.read_text(encoding="utf-8"), re.DOTALL)
         matches = [sql for sql in queries if sql.startswith(prefix)]
         self.assertEqual(len(matches), 1, prefix)
         sql = matches[0].replace("\\\n", " ")
