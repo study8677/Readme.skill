@@ -52,10 +52,7 @@ class YearReportTests(unittest.TestCase):
         return path
 
     def test_demo_runs_without_database_or_network_and_matches_published_outputs(self):
-        with (
-            patch("sqlite3.connect", side_effect=AssertionError),
-            patch("socket.socket", side_effect=AssertionError),
-        ):
+        with patch("sqlite3.connect", side_effect=AssertionError), patch("socket.socket", side_effect=AssertionError):
             self.run_cli("--demo")
         self.assertEqual(len(list(self.out.iterdir())), 4)
         for path in self.out.iterdir():
@@ -99,6 +96,7 @@ class YearReportTests(unittest.TestCase):
     def test_calendar_and_counter_validation(self):
         report.parse(monthly({"02": counts(29, 29)}))
         for raw in (
+            monthly({"02": counts(28, 28)}, "2025-02-29"),
             monthly({"02": counts(29, 29)}, "2025-02-28"),
             monthly({"02": counts(2, 2)}, "2024-02-01"),
             monthly({"03": counts()}),
@@ -115,6 +113,38 @@ class YearReportTests(unittest.TestCase):
                 report.parse(raw)
         with self.assertRaises(ValueError):
             report.parse(monthly({"02": counts()}), today=date(2024, 2, 28))
+
+    def test_boolean_nonfinite_and_out_of_range_counts(self):
+        for field in report.FIELDS:
+            for value in (True, False, 1000000):
+                row = counts(1, 1, 1)
+                row[field] = value
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "integers"):
+                    report.parse(monthly({"01": row}))
+        for token in ("NaN", "Infinity", "-Infinity"):
+            raw = monthly({"01": counts(commits=None)}).replace("null", token)
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, "non-finite"):
+                report.parse(raw)
+
+    def test_all_zero_month_is_recorded_without_peak_or_rate(self):
+        through, rows = report.parse(monthly({"01": counts(0, 0, 0)}, "2024-01-31"))
+        md = report.markdown(through, rows, False, False)
+        self.assertIn("| Active days | 0 | 1/1 |", md)
+        self.assertIn("| 2024-01 | 0 | 0 | 0 |", md)
+        self.assertNotIn("highest recorded", md)
+        self.assertNotIn("averaged", md)
+        svg = ElementTree.fromstring(report.poster(through, rows, False, False))
+        self.assertIn("0 recorded active days across 1 month. New sessions: 0. Local commits: 0.",
+                      svg.findtext("{*}desc"))
+        self.assertFalse(any(rect.get("width") == "60" and rect.get("fill") != "#293248"
+                             for rect in svg.findall(".//{*}rect")))
+
+    def test_max_counts_and_leap_day_render_in_both_formats(self):
+        through, rows = report.parse(monthly({"02": counts(29, 999999, 999999)}))
+        self.assertEqual(through, date(2024, 2, 29))
+        self.assertIn("| 2024-02 | 29 | 999,999 | 999,999 |", report.markdown(through, rows, False, False))
+        svg = ElementTree.fromstring(report.poster(through, rows, False, False))
+        self.assertEqual(sum(node.text == "999,999" for node in svg.findall(".//{*}text")), 2)
 
     def test_unexpected_personal_fields_are_rejected_without_echo(self):
         for row in (dict(counts(), title="PRIVATE-CANARY"), counts(commits="PRIVATE-CANARY")):
@@ -138,6 +168,93 @@ class YearReportTests(unittest.TestCase):
         self.run_cli("--input", str(source), "--lang", "en", "--no-poster")
         table = (self.out / "year_20240229_en.md").read_text(encoding="utf-8")
         self.assertIn("| 2024-01 | 2 | 3 | 5 |", table)
+
+    def test_bounded_read_even_if_file_grows_before_open(self):
+        path = self.directory / "growing.json"
+        path.write_bytes(b"{}")
+        stream = io.BytesIO(monthly({"01": counts()}).encode().ljust(100000))
+        with patch.object(Path, "open", return_value=stream) as opened, patch.object(
+            stream, "read", wraps=stream.read
+        ) as read:
+            with self.assertRaisesRegex(ValueError, "64 KiB"):
+                report.read_monthly_json(path)
+            opened.assert_called_once_with("rb")
+            read.assert_called_once_with(65537)
+
+    def test_invalid_utf8_reports_no_input_bytes(self):
+        source = self.directory / "invalid.json"
+        source.write_bytes(b'{"private":"CANARY\xff"}')
+        with self.assertRaisesRegex(ValueError, "^expected UTF-8 encoded JSON$"):
+            report.read_monthly_json(source)
+        error = io.StringIO()
+        with redirect_stderr(error), self.assertRaises(SystemExit) as exit_code:
+            self.run_cli("--input", str(source))
+        self.assertEqual(exit_code.exception.code, 2)
+        self.assertIn("expected UTF-8", error.getvalue())
+        for detail in ("CANARY", "0xff", "Traceback"):
+            self.assertNotIn(detail, error.getvalue())
+        self.assertFalse(self.out.exists())
+
+    def test_out_must_be_a_directory(self):
+        file = self.directory / "file"
+        file.write_bytes(b"keep")
+        broken = self.directory / "broken"
+        broken.symlink_to(self.directory / "missing")
+        for path in (file, broken):
+            with self.subTest(path=path):
+                self.out = path
+                error = io.StringIO()
+                with redirect_stderr(error), self.assertRaises(SystemExit) as exit_code:
+                    self.run_cli("--demo")
+                self.assertEqual(exit_code.exception.code, 2)
+                self.assertIn("--out must be a directory", error.getvalue())
+                self.assertNotIn("Traceback", error.getvalue())
+        self.assertEqual(file.read_bytes(), b"keep")
+        self.assertTrue(broken.is_symlink())
+        self.assertFalse(broken.exists())
+
+    def test_partial_write_rolls_back_created_files_without_printing_success(self):
+        self.out.mkdir()
+        unrelated = self.out / "unrelated"
+        unrelated.write_bytes(b"keep")
+        original_open = Path.open
+
+        def fail_second_write(path, mode="r", **kwargs):
+            stream = original_open(path, mode, **kwargs)
+            if mode == "x" and path.name.endswith("_zh.svg"):
+                write = stream.write
+
+                def interrupted(content):
+                    write(content[:10])
+                    raise OSError("simulated disk full")
+
+                stream.write = interrupted
+            return stream
+
+        output, error = io.StringIO(), io.StringIO()
+        with patch.object(Path, "open", fail_second_write), redirect_stdout(output), redirect_stderr(error):
+            with self.assertRaises(SystemExit) as exit_code:
+                report.main(["--demo", "--out", str(self.out)])
+        self.assertEqual(exit_code.exception.code, 2)
+        self.assertIn("simulated disk full", error.getvalue())
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(list(self.out.iterdir()), [unrelated])
+        self.assertEqual(unrelated.read_bytes(), b"keep")
+
+    def test_concurrent_create_after_preflight_is_preserved(self):
+        collision = self.out / "demo_year_20261212_en.md"
+        original_open = Path.open
+
+        def racing_open(path, mode="r", **kwargs):
+            if mode == "x" and path == collision:
+                with original_open(path, "wb") as stream:
+                    stream.write(b"another writer")
+            return original_open(path, mode, **kwargs)
+
+        with patch.object(Path, "open", racing_open), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_cli("--demo")
+        self.assertEqual(list(self.out.iterdir()), [collision])
+        self.assertEqual(collision.read_bytes(), b"another writer")
 
     def test_existing_file_stops_all_writes(self):
         self.out.mkdir()
@@ -197,6 +314,36 @@ class YearReportTests(unittest.TestCase):
         with patch("sqlite3.connect", side_effect=instrument):
             report.codex_counts(path, 2024, date(2024, 12, 31))
         self.assertEqual(fields, {"created_at"})
+
+    def test_codex_special_uri_characters_and_literal_sidecar_names(self):
+        folder = self.directory / "local #1?%20"
+        folder.mkdir()
+        stamp = int(datetime(2024, 2, 29, 12).timestamp())
+        path = self.make_db([stamp], folder / "state #?%23.sqlite")
+        before = path.read_bytes()
+        mtime = path.stat().st_mtime_ns
+        directory_mtime = folder.stat().st_mtime_ns
+        self.assertEqual(report.codex_counts(path, 2024, date(2024, 2, 29))[1][-1], counts(1, 1))
+        self.assertEqual(folder.stat().st_mtime_ns, directory_mtime)
+        self.assertEqual(list(folder.iterdir()), [path])
+        for suffix in ("-wal", "-journal"):
+            with self.subTest(suffix=suffix):
+                sidecar = Path(str(path) + suffix)
+                sidecar.write_bytes(b"pending")
+                with self.assertRaisesRegex(ValueError, "journal"):
+                    report.codex_counts(path, 2024, date(2024, 2, 29))
+                self.assertEqual(sidecar.read_bytes(), b"pending")
+                self.assertEqual(set(folder.iterdir()), {path, sidecar})
+                sidecar.unlink()
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(path.stat().st_mtime_ns, mtime)
+
+    def test_codex_missing_created_at_is_a_validation_error_even_for_empty_threads(self):
+        path = self.directory / "missing-column.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE threads(id INTEGER)")
+        with self.assertRaisesRegex(ValueError, r"threads\.created_at"):
+            report.codex_counts(path, 2024, date(2024, 12, 31))
 
     def test_codex_missing_data_does_not_fall_back_to_demo_or_other_years(self):
         path = self.make_db([int(datetime(2023, 12, 31).timestamp())])
