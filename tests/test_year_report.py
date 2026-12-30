@@ -96,6 +96,19 @@ class YearReportTests(unittest.TestCase):
         self.assertIn("4.00", report.markdown(through, rows, False, False))
         self.assertEqual(report.stats(rows, "commits"), (None, 0))
 
+    def test_monthly_session_limit_does_not_cap_annual_total(self):
+        months = {f"{month:02}": counts(days=28, sessions=999_999) for month in range(1, 13)}
+        through, rows = report.parse(monthly(months, "2024-12-31"))
+        self.assertIn("| New sessions | 11,999,988 | 12/12 |", report.markdown(through, rows, False, False))
+        svg = ElementTree.fromstring(report.poster(through, rows, False, False))
+        self.assertIn("11,999,988", [node.text for node in svg.iter("{http://www.w3.org/2000/svg}text")])
+
+        del months["02"]
+        through, rows = report.parse(monthly(months, "2024-12-31"))
+        table = report.markdown(through, rows, False, False)
+        self.assertIn("| New sessions | 10,999,989 | 11/12 |", table)
+        self.assertIn("| 2024-02 | — | — | — |", table)
+
     def test_calendar_and_counter_validation(self):
         report.parse(monthly({"02": counts(29, 29)}))
         for raw in (
@@ -106,6 +119,7 @@ class YearReportTests(unittest.TestCase):
             monthly({"01": counts(0, 1)}),
             monthly({"01": counts(None, None)}),
             monthly({"01": counts(1, False)}),
+            monthly({"01": counts(sessions=1_000_000)}),
             monthly({"01": counts(commits=-1)}),
             monthly({"01": counts(commits=2.5)}),
             monthly({"01": counts()}, "2024-02-30"),
