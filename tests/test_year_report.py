@@ -130,6 +130,36 @@ class YearReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.parse(monthly({"02": counts()}), today=date(2024, 2, 28))
 
+    def test_nested_duplicate_month_and_metric_keys_produce_no_report(self):
+        source = self.directory / "months.json"
+        for duplicate, raw in (
+            ("month", '{"through":"2024-02-29","months":{'
+             '"01":{"active_days":1,"sessions":2,"commits":0},'
+             '"01":{"active_days":1,"sessions":3,"commits":0}}}'),
+            ("metric", '{"through":"2024-02-29","months":{'
+             '"01":{"active_days":1,"sessions":2,"sessions":3,"commits":0}}}'),
+        ):
+            with self.subTest(duplicate=duplicate):
+                source.write_text(raw, encoding="utf-8")
+                error = io.StringIO()
+                with redirect_stderr(error), self.assertRaises(SystemExit) as caught:
+                    self.run_cli("--input", str(source))
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn("duplicate JSON key", error.getvalue())
+                self.assertFalse(self.out.exists())
+
+    def test_distinct_months_can_repeat_metric_names(self):
+        source = self.directory / "months.json"
+        source.write_text(
+            '{"through":"2024-02-29","months":{'
+            '"01":{"active_days":1,"sessions":2,"commits":0},'
+            '"02":{"active_days":1,"sessions":3,"commits":0}}}',
+            encoding="utf-8",
+        )
+        self.run_cli("--input", str(source), "--lang", "en", "--no-poster")
+        table = (self.out / "year_20240229_en.md").read_text(encoding="utf-8")
+        self.assertIn("| New sessions | 5 | 2/2 |", table)
+
     def test_unexpected_personal_fields_are_rejected_without_echo(self):
         for row in (dict(counts(), title="PRIVATE-CANARY"), counts(commits="PRIVATE-CANARY")):
             source = self.directory / "input.json"
