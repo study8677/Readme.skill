@@ -236,6 +236,18 @@ def poster(through, rows, zh, demo, codex=False):
             f"{'month' if coverage == 1 else 'months'}. {sessions_desc} {secondary_desc}"
         ),
     )
+    monthly_days = []
+    for month, row in enumerate(rows, 1):
+        days = row["active_days"]
+        if zh:
+            monthly_days.append(f"{month}月无记录" if days is None else f"{month}月{days}天")
+        else:
+            value = "unavailable" if days is None else f"{days} {'day' if days == 1 else 'days'}"
+            monthly_days.append(f"{calendar.month_name[month]}, {value}.")
+    description += tr(
+        "每月活跃天数为" + "，".join(monthly_days) + "。",
+        " Active days by month. " + " ".join(monthly_days),
+    )
     svg = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920" role="img">',
         f"<title>{through.year} · {title} · {source}</title><desc>{escape(description)}</desc>",

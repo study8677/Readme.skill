@@ -525,11 +525,16 @@ class YearReportTests(unittest.TestCase):
             (
                 "en",
                 "Through 2026-12-12: 192 recorded active days across 12 months. "
-                "New sessions: 546. Local commits: 352 (11 / 12 months recorded).",
+                "New sessions: 546. Local commits: 352 (11 / 12 months recorded)."
+                " Active days by month. January, 8 days. February, 11 days. March, 16 days. "
+                "April, 14 days. May, 21 days. June, 17 days. July, 13 days. August, 19 days. "
+                "September, 23 days. October, 26 days. November, 18 days. December, 6 days.",
             ),
             (
                 "zh",
-                "截至 2026-12-12：已记录 192 个活跃日，覆盖 12 个月。新会话：546。本地提交：352（有记录的月份 11 / 12）。",
+                "截至 2026-12-12：已记录 192 个活跃日，覆盖 12 个月。新会话：546。本地提交：352（有记录的月份 11 / 12）。"
+                "每月活跃天数为1月8天，2月11天，3月16天，4月14天，5月21天，6月17天，"
+                "7月13天，8月19天，9月23天，10月26天，11月18天，12月6天。",
             ),
         ):
             with self.subTest(case=f"demo_{locale}"):
@@ -584,6 +589,24 @@ class YearReportTests(unittest.TestCase):
         )
         self.assertIn("新会话：0。", zh_codex_zero)
         self.assertIn("每活跃日会话数：无记录。", zh_codex_zero)
+
+    def test_svg_desc_distinguishes_monthly_patterns_with_the_same_totals(self):
+        through, first = report.parse(monthly({"01": counts(2, 2), "02": counts(0, 0)}, "2024-03-12"))
+        _, second = report.parse(monthly({"01": counts(0, 0), "02": counts(2, 2)}, "2024-03-12"))
+        for zh, early, late in (
+            (False, "January, 2 days. February, 0 days. March, unavailable.",
+             "January, 0 days. February, 2 days. March, unavailable."),
+            (True, "1月2天，2月0天，3月无记录。", "1月0天，2月2天，3月无记录。"),
+        ):
+            with self.subTest(zh=zh):
+                descriptions = []
+                for rows in (first, second):
+                    root = ElementTree.fromstring(report.poster(through, rows, zh, False))
+                    descriptions.append(root.findtext("{http://www.w3.org/2000/svg}desc") or "")
+                self.assertTrue(descriptions[0].endswith(early), descriptions[0])
+                self.assertTrue(descriptions[1].endswith(late), descriptions[1])
+                for text in descriptions:
+                    self.assertNotIn("4月" if zh else "April", text)
 
     def test_svg_desc_reports_partial_session_and_commit_coverage_independently(self):
         def read_desc(svg_text):
