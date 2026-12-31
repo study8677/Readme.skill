@@ -7,6 +7,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import tokenize
 import unittest
 from pathlib import Path
@@ -259,15 +260,43 @@ class SkillIntegrityTests(unittest.TestCase):
         shells = re.findall(r"^```(?:bash|sh)\n(.*?)^```", SKILL, re.M | re.S)
         self.assertGreater(sum(check_sqlite_cli(shell) for shell in shells), 0)
 
+    def test_editor_storage_paths(self):
+        for editor in ("Cursor", "Trae"):
+            variable = editor.upper() + "_WS"
+            block, = re.findall(r'^case "\$OSTYPE" in\n(?:  .*\n)+esac\n' + variable + r'=.*$',
+                                SKILL, re.MULTILINE)
+            for platform, root in (("darwin", "/Home/Library/Application Support"),
+                                   ("linux-gnu", "/Linux Config"), ("msys", "/App Data")):
+                with self.subTest(platform=platform, editor=editor):
+                    result = subprocess.run(
+                        ["bash", "-eu", "-c", block + f'\necho "${variable}"'],
+                        env={"OSTYPE": platform, "HOME": "/Home", "XDG_CONFIG_HOME": "/Linux Config",
+                             "APPDATA": "/App Data"},
+                        capture_output=True, text=True, check=True,
+                    )
+                    self.assertEqual(result.stdout.strip(), f"{root}/{editor}/User/workspaceStorage")
+
     def test_sqlite_helper_passes_one_encoded_uri(self):
         helper, = re.findall(r"^readme_sqlite\(\) \{.*?^\}", SKILL, re.M | re.S)
         # Capture the actual argument vector without requiring the sqlite3 CLI.
         script = ('python3() { "$PYTHON" "$@"; }\n'
                   'sqlite3() { printf "%s\\n" "$@"; }\n' + helper + '\nreadme_sqlite "$1" "SELECT 1"')
-        path = ROOT / "Application Support" / "db #1?%25.sqlite"
-        result = subprocess.run(["bash", "-eu", "-c", script, "test", str(path)],
-                                env={"PYTHON": sys.executable}, capture_output=True, text=True, check=True)
-        self.assertEqual(result.stdout.splitlines(), ["-readonly", path.as_uri() + READ_ONLY, "SELECT 1"])
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home).resolve() / "Application Support" / "db #1?%25.sqlite"
+            path.parent.mkdir()
+            path.touch()
+            args = ["bash", "-eu", "-c", script, "test", str(path)]
+            result = subprocess.run(args, env={"PYTHON": sys.executable}, capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.splitlines(), ["-readonly", path.as_uri() + READ_ONLY, "SELECT 1"])
+            for suffix in ("-wal", "-journal"):
+                sidecar = Path(str(path) + suffix)
+                sidecar.write_bytes(b"pending")
+                result = subprocess.run(args, env={"PYTHON": sys.executable}, capture_output=True, text=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("journal", result.stderr)
+                self.assertEqual(sidecar.read_bytes(), b"pending")
+                sidecar.unlink()
 
     def test_sqlite_cli_guard(self):
         shell = ('  # sqlite3 foo.db\n'

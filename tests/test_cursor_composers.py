@@ -17,6 +17,8 @@ MAY = {"WINDOW_REQUESTED": "1", "REPORT_START": "2026-05-01", "REPORT_END_EXCL":
 
 
 class CursorComposerTests(unittest.TestCase):
+    snippet: str
+
     @classmethod
     def setUpClass(cls):
         section = SKILL.read_text(encoding="utf-8").split("### 3e.2 ", 1)[1].split("### 3e.3 ", 1)[0]
@@ -27,7 +29,7 @@ class CursorComposerTests(unittest.TestCase):
             ["bash", "-eu", "-c", 'python3() { "$PYTHON" "$@"; }\n' + self.snippet],
             env={"PATH": os.environ["PATH"], "PYTHON": sys.executable, "HOME": str(path.parent),
                  "CURSOR_GLOBAL": str(path), "TZ": tz, **window},
-            capture_output=True, text=True,
+            capture_output=True, encoding="utf-8", check=False,
         )
 
     def run_headers(self, payload, tz="UTC", **window):
@@ -71,6 +73,23 @@ class CursorComposerTests(unittest.TestCase):
             path = Path(home) / "loop"
             path.symlink_to(path)
             self.assert_unavailable(self.run_snippet(path))
+
+    def test_pending_write_does_not_return_stale_composers(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "state.vscdb"
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value TEXT)")
+                db.execute("INSERT INTO ItemTable VALUES ('composer.composerHeaders', ?)",
+                           ('{"allComposers":[]}',))
+                db.commit()
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                db.execute("UPDATE ItemTable SET value = ?", ('{"allComposers":[{}]}',))
+                db.commit()
+                before = {p: p.read_bytes() for p in path.parent.iterdir()}
+                self.assert_unavailable(self.run_snippet(path))
+                self.assertEqual({p: p.read_bytes() for p in path.parent.iterdir()}, before)
+            self.assertTrue(self.run_snippet(path).stdout.startswith("1\n"))
 
     def test_blob_skips_non_objects_and_falls_back_on_zero(self):
         entries = [None, [], "text", 0, {"name": "May", "createdAt": 0, "lastUpdatedAt": "2026-05-02T00:00:00Z"}]
@@ -158,3 +177,16 @@ class CursorComposerTests(unittest.TestCase):
         self.assertEqual(self.query([entry]), (1, [[
             r"a\\b\u2028c\u2029", r"\x0b\x0c\x1c\x1d\x1e\x85", "unknown", "", "0", "0", "/repo/a",
         ]]))
+
+    def test_malformed_metadata_does_not_print_nested_messages_or_break_output(self):
+        entry = {
+            "name": {"body": "PRIVATE"}, "subtitle": ["PRIVATE"],
+            "workspaceIdentifier": {"uri": {"fsPath": {"text": "PRIVATE"}, "path": "/project"}},
+            "totalLinesAdded": float("inf"), "totalLinesRemoved": -2,
+        }
+        other = {"name": "a\ud800\x00", "totalLinesAdded": 1.5, "totalLinesRemoved": 2.0}
+        self.assertEqual(self.query([entry, other]), (2, [
+            ["", "", "unknown", "/project", "0", "0", ""],
+            [r"a\ud800\x00", "", "unknown", "", "0", "2", ""],
+        ]))
+        self.assertEqual(self.run_headers('\ufeff{"allComposers":[]}').stdout, "0\n")

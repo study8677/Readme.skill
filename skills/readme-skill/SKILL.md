@@ -95,9 +95,24 @@ DATE=$(date +%Y%m%d)
 
 # Use this helper in every shell running the SQLite queries below (Steps 3, 3b, 3c, 3e).
 # Encode the path before appending query parameters, and pass the URI as one argument.
+# Immutable reads ignore pending writes. Skip such databases without touching their journals.
 readme_sqlite() {
   local uri
-  uri=$(python3 -c 'import sys; from pathlib import Path; print(Path(sys.argv[1]).resolve().as_uri())' "$1") || return 1
+  uri=$(python3 - "$1" <<'PY'
+from pathlib import Path
+import sys
+
+try:
+    path = Path(sys.argv[1]).resolve(strict=True)
+    for suffix in ("-wal", "-journal"):
+        sidecar = Path(str(path) + suffix)
+        if sidecar.exists() and sidecar.stat().st_size:
+            sys.exit("SQLite journal present; skip this source until cleanly closed")
+    print(path.as_uri())
+except (OSError, RuntimeError):
+    sys.exit("SQLite database unavailable")
+PY
+  ) || return 1
   shift
   sqlite3 -readonly "${uri}?mode=ro&immutable=1" "$@"
 }
@@ -648,11 +663,14 @@ Trae 是字节跳动出的 AI IDE，基于 VS Code fork（Electron）。**chat �
 ### 3c.1 工作区数量与项目分布
 
 ```bash
-# macOS 路径（Linux 类似在 ~/.config/Trae/，Windows 在 %APPDATA%\Trae\）
-TRAE_BASE="$HOME/Library/Application Support/Trae"
+case "$OSTYPE" in
+  darwin*) TRAE_BASE="$HOME/Library/Application Support/Trae" ;;
+  msys*|cygwin*) TRAE_BASE="${APPDATA:-$HOME/AppData/Roaming}/Trae" ;;
+  *) TRAE_BASE="${XDG_CONFIG_HOME:-$HOME/.config}/Trae" ;;
+esac
 TRAE_WS="$TRAE_BASE/User/workspaceStorage"
 
-[ -d "$TRAE_WS" ] || { echo "Trae not installed or no workspaces; skip Step 3c"; }
+[ -d "$TRAE_BASE" ] || echo "Trae not installed; skip Step 3c"
 
 # 工作区数（每个 hash 目录 = 一个被打开过的项目）
 ls -d "$TRAE_WS"/*/ 2>/dev/null | wc -l
@@ -755,7 +773,7 @@ done
 
 ### 3c.5 Trae 数据缺失时的诚实声明
 
-- `~/Library/Application Support/Trae/` 不存在 → 完全跳过本节
+- `$TRAE_BASE` 不存在 → 完全跳过本节
 - 存在但工作区 chat key 解析失败 → 仅展示「打开过的项目数 + `.trae/` 配置」
 - token 数据永远缺失 → 明确写「本地未持有，需经云端 API 拉取，本 skill 不联网」
 
@@ -906,11 +924,14 @@ KV 表，加 `User/globalStorage/state.vscdb` 全局聚合库）。**chat / comp
 ### 3e.1 工作区数量与项目分布
 
 ```bash
-# macOS 路径（Linux: ~/.config/Cursor/User/，Windows: %APPDATA%\Cursor\User\）
-CURSOR_BASE="$HOME/Library/Application Support/Cursor"
+case "$OSTYPE" in
+  darwin*) CURSOR_BASE="$HOME/Library/Application Support/Cursor" ;;
+  msys*|cygwin*) CURSOR_BASE="${APPDATA:-$HOME/AppData/Roaming}/Cursor" ;;
+  *) CURSOR_BASE="${XDG_CONFIG_HOME:-$HOME/.config}/Cursor" ;;
+esac
 CURSOR_WS="$CURSOR_BASE/User/workspaceStorage"
 
-[ -d "$CURSOR_WS" ] || { echo "Cursor not installed or no workspaces; skip Step 3e"; }
+[ -d "$CURSOR_BASE" ] || echo "Cursor not installed; skip Step 3e"
 
 # 工作区数（每个 hash 目录 = 一个被打开过的项目）
 ls -d "$CURSOR_WS"/*/ 2>/dev/null | wc -l
@@ -947,7 +968,7 @@ if [ -f "$CURSOR_GLOBAL" ]; then
            OR key LIKE '%aichat%' OR key LIKE '%aiCodeBlockDiff%' \
         ORDER BY length(value) DESC LIMIT 30;" 2>/dev/null
 
-  # 首行是会话总数，之后最多 300 行 TSV 元数据，不输出对话正文。
+  # 以下 Python 脚本的首行是会话总数，之后最多 300 行 TSV 元数据，不输出对话正文。
   python3 - "$CURSOR_GLOBAL" "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
 from contextlib import closing
 from datetime import date, datetime
@@ -958,6 +979,7 @@ import sqlite3
 import sys
 
 path, requested, start, end = sys.argv[1:]
+sys.stdout.reconfigure(errors="backslashreplace")
 window = (date.fromisoformat(start), date.fromisoformat(end)) if requested == "1" else None
 
 # Python 3.9 needs 3 or 6 fractional digits and an offset with a colon.
@@ -992,20 +1014,31 @@ def local_day(value):
         pass
     return None
 
-# Escape every separator recognized by str.splitlines(), plus tabs and backslashes.
-ESCAPES = str.maketrans({c: ascii(c)[1:-1] for c in "\\\t\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"})
+# Escape line separators, tabs, backslashes and control characters.
+ESCAPES = str.maketrans({c: ascii(c)[1:-1] for c in "\\\t\r\n\v\f\x00\x1b\x1c\x1d\x1e\x85\u2028\u2029"})
+
+def text(value):
+    return value if isinstance(value, str) else ""
 
 def tsv(value):
     return str(value).translate(ESCAPES)
 
 def line_count(value):
-    return value if type(value) in (int, float) else 0
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return value if type(value) is int and value >= 0 else 0
 
 try:
-    uri = Path(path).resolve().as_uri()
+    path = Path(path).resolve(strict=True)
+    for suffix in ("-wal", "-journal"):
+        sidecar = Path(str(path) + suffix)
+        if sidecar.exists() and sidecar.stat().st_size:
+            sys.exit("Cursor composer headers unavailable")
+    uri = path.as_uri()
     with closing(sqlite3.connect(uri + "?mode=ro&immutable=1", uri=True)) as db:
         row = db.execute("SELECT value FROM ItemTable WHERE key = 'composer.composerHeaders'").fetchone()
-    headers = json.loads(row[0]) if row else None
+    payload = row[0] if row else None
+    headers = json.loads(payload.removeprefix("\ufeff") if isinstance(payload, str) else payload)
 except (sqlite3.Error, OSError, RuntimeError, TypeError, ValueError):
     headers = None
 if not isinstance(headers, dict) or not isinstance(headers.get("allComposers"), list):
@@ -1030,8 +1063,8 @@ for item in headers["allComposers"]:
         repos = []
     paths = [r["repoPath"] for r in repos
              if isinstance(r, dict) and isinstance(r.get("repoPath"), str) and r["repoPath"]]
-    fields = (item.get("name") or "", item.get("subtitle") or "", day.isoformat() if day else "unknown",
-              location.get("fsPath") or location.get("path") or "", line_count(item.get("totalLinesAdded")),
+    fields = (text(item.get("name")), text(item.get("subtitle")), day.isoformat() if day else "unknown",
+              text(location.get("fsPath")) or text(location.get("path")), line_count(item.get("totalLinesAdded")),
               line_count(item.get("totalLinesRemoved")), ",".join(paths))
     sample.append("\t".join(map(tsv, fields)))
 
@@ -1040,11 +1073,12 @@ for line in sample:
     print(line)
 PY
 
-  # Cursor plans/spec-like work, often stored as object keys. Use keys as topic
-  # signals only; do not treat them as exact session counts unless schema is clear.
-  readme_sqlite "$CURSOR_GLOBAL" \
-    "SELECT value FROM ItemTable WHERE key = 'composer.planRegistry';" 2>/dev/null \
-    | jq -r 'if type=="object" then keys[] else empty end' 2>/dev/null | head -200
+  # Undated plan keys are only useful for all-time topics.
+  if [ "${WINDOW_REQUESTED:-0}" = 0 ]; then
+    readme_sqlite "$CURSOR_GLOBAL" \
+      "SELECT value FROM ItemTable WHERE key = 'composer.planRegistry';" 2>/dev/null \
+      | jq -r 'if type=="object" then keys[] else empty end' 2>/dev/null | head -200
+  fi
 fi
 
 # 工作区级 chat / composer
@@ -1067,7 +1101,7 @@ done
 | `cursor_active_projects` | 有 chat / composer 的项目数 | `ws_chat_keys > 0` 的工作区数 |
 | `cursor_corpus` | composer / chat 标题片段 | 从 `name` / `subtitle` / plan key 采样，用于关键词，不入报告原文 |
 | `cursor_projects_from_headers` | Cursor 项目路径 | 从 `workspaceIdentifier.uri.fsPath` / `trackedGitRepos[].repoPath` 提取，最终输出仍按匿名规则处理 |
-| `cursor_lines_changed_hint` | Cursor 辅助改动规模 | `Σ totalLinesAdded/Removed`，仅作为 Cursor 本地元数据参考，不与 git numstat 混为同一口径 |
+| `cursor_lines_changed_hint` | Cursor 辅助改动规模 | `Σ totalLinesAdded/Removed`，仅基于采样的前 300 条记录，不与 git numstat 混为同一口径 |
 
 优先使用 `createdAt`，缺失或无效时改用 `lastUpdatedAt`。全量模式下，日期未知的
 记录标为 `unknown`。窗口模式按本地日期 `[REPORT_START, REPORT_END_EXCL)`
@@ -1116,8 +1150,8 @@ Step 2.4b 的 YAML frontmatter 解析逻辑**。把它们合并进 6.2 的「AI 
 
 ### 3e.5 Cursor 数据缺失时的诚实声明
 
-- `~/Library/Application Support/Cursor/` 不存在 → 完全跳过 Step 3e
-- 存在但 `composer.composerHeaders` 缺失 → 降级用 composer/chat key 计数与 workspace folder
+- `$CURSOR_BASE` 不存在 → 完全跳过 Step 3e
+- 存在但 `composer.composerHeaders` 缺失 → 仅全量模式可降级用 composer/chat key 计数与 workspace folder
 - 存在但工作区 chat key 解析失败 → 仅展示「打开过的工作区数 + `.cursor/` 配置」
 - token 数据本地不可信 → 明确写「权威 token 在云端 dashboard，本 skill 不联网；
   本地估算仅作参考」
@@ -2069,15 +2103,15 @@ XML 结构，除非样板结构无法表达当前数据。
 | `~/.kiro/` 不存在 | 完全跳过 Step 3b，不在一览里出现 Kiro 字段 |
 | `~/.kiro/` 存在但 `~/.local/share/kiro-cli/data.sqlite3` 不存在 | 只统计 Steering / Agents / Skills 配置数，session/token 标 `—` 并在报告里说明「Kiro CLI 数据未生成」 |
 | Kiro SQLite schema 找不到 token 列 | 仅按 session 计数，在表里写「token 字段未持久化」 |
-| `~/Library/Application Support/Trae/` 不存在 | 完全跳过 Step 3c |
+| `$TRAE_BASE` 不存在 | 完全跳过 Step 3c |
 | Trae `state.vscdb` 的 chat key 解析失败 | 仅展示「打开过的工作区数 + `.trae/` 配置数」，不编 session/message 数字 |
 | Trae token 数据（永远缺失，云端 only） | 报告里明写「Trae token 在云端，本 skill 不联网」；除非用户手动提供 tokscale 导出 |
 | `~/.gemini/antigravity/brain` 不存在 | 跳过 Step 3d；总览和项目表不显示 Antigravity 列或显示 0 |
 | Antigravity metadata 缺失 | 用 markdown 文件名、标题和文件 mtime 降级；count-based metrics 保留，date-based metrics 跳过无效记录 |
 | Antigravity 只有截图/二进制 | 只计 brain 目录为 task/session，不读取图片，不做 OCR，不编 topic |
 | Antigravity token 不可得 | token 表显示 `—` 或省略 Antigravity token；不要估算 |
-| `~/Library/Application Support/Cursor/` 不存在 | 完全跳过 Step 3e |
-| Cursor `composer.composerHeaders` 缺失 | 降级用 composer/chat key 计数、workspace folder 和 `.cursor/` 配置；不编 session/composer 数字 |
+| `$CURSOR_BASE` 不存在 | 完全跳过 Step 3e |
+| Cursor `composer.composerHeaders` 缺失 | 仅全量模式可降级用 composer/chat key 计数、workspace folder 和 `.cursor/` 配置；不编 session/composer 数字 |
 | Cursor `state.vscdb` 的 composer/chat key 解析失败 | 仅展示「打开过的工作区数 + `.cursor/` 配置数」，不编 session/composer 数字 |
 | Cursor token 数据（云端权威，本地仅参考） | 报告里明写「Cursor token 权威在云端 dashboard，本地只能给参考估算」；不参与 Token 经济学排行 |
 | `gh` 未安装 / 未认证 | 跳过 GitHub 章节，profile 仍可生成 |
