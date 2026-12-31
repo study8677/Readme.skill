@@ -22,7 +22,7 @@ class CursorComposerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         section = SKILL.read_text(encoding="utf-8").split("### 3e.2 ", 1)[1].split("### 3e.3 ", 1)[0]
-        cls.snippet, = re.findall(r"^ *python3 [^\n]*<<'PY'\n.*?^PY$", section, re.M | re.S)
+        cls.snippet, = re.findall(r"^ *python3 [^\n]*<<'PY'\n.*?^PY$", section, re.MULTILINE | re.DOTALL)
 
     def run_snippet(self, path, tz="UTC", **window):
         return subprocess.run(
@@ -92,7 +92,7 @@ class CursorComposerTests(unittest.TestCase):
             self.assertTrue(self.run_snippet(path).stdout.startswith("1\n"))
 
     def test_blob_skips_non_objects_and_falls_back_on_zero(self):
-        entries = [None, [], "text", 0, {"name": "May", "createdAt": 0, "lastUpdatedAt": "2026-05-02T00:00:00Z"}]
+        entries: list[object] = [None, [], "text", 0, {"name": "May", "createdAt": 0, "lastUpdatedAt": "2026-05-02T00:00:00Z"}]
         for flags in ({}, MAY):
             with self.subTest(flags=flags):
                 self.assertEqual(self.query(entries, blob=True, **flags),
@@ -148,10 +148,12 @@ class CursorComposerTests(unittest.TestCase):
                          [(name, "2026-05-01") for name in ("start", "fallback", "updated")])
 
     def test_undated_entries_are_explicit_or_excluded(self):
-        entries = [{}] + [{"createdAt": value} for value in (
+        invalid: tuple[object, ...] = (
             None, 0, -1, True, False, "bad", "", [], {}, float("nan"), float("inf"), 10**80,
             "2026-05-05Z", "2026-05-05T12:00:00.5",
-        )]
+        )
+        entries: list[dict[str, object]] = [{}]
+        entries.extend({"createdAt": value} for value in invalid)
         count, rows = self.query(entries, WINDOW_REQUESTED="0")
         self.assertEqual(count, len(entries))
         self.assertEqual([row[2] for row in rows], ["unknown"] * count)

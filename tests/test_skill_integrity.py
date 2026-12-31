@@ -1,5 +1,7 @@
 """Offline checks for package metadata, embedded scripts and local documentation."""
 
+from __future__ import annotations
+
 import ast
 import io
 import json
@@ -40,7 +42,7 @@ def python_heredocs(text):
     for match in re.finditer(opener, text):
         line = text.count("\n", 0, match.start()) + 1
         tabs = r"\t*" if match[1] else ""
-        end = re.compile(rf"^{tabs}{match[3]}$", re.M).search(text, match.end())
+        end = re.compile(rf"^{tabs}{match[3]}$", re.MULTILINE).search(text, match.end())
         if not end:
             raise AssertionError(f"Unclosed heredoc at SKILL.md line {line}")
         yield line, match, end
@@ -49,7 +51,7 @@ def python_heredocs(text):
 def python_scripts(text=SKILL):
     for line, match, end in python_heredocs(text):
         body = text[match.end():end.start()]
-        yield line, re.sub(r"^\t+", "", body, flags=re.M) if match[1] else body
+        yield line, re.sub(r"^\t+", "", body, flags=re.MULTILINE) if match[1] else body
     inline = r"""\bpython3[ \t]+-c[ \t]+('[^']*'|"(?:\\.|[^"\\])*")"""
     for match in re.finditer(inline, text):
         yield text.count("\n", 0, match.start()) + 1, shlex.split(match[1])[0]
@@ -85,12 +87,15 @@ def check_python39(source, label):
     deferred = any(isinstance(node, ast.ImportFrom) and node.module == "__future__"
                    and any(name.name == "annotations" for name in node.names) for node in tree.body)
     for node in ast.walk(tree):
+        expression: ast.expr | None
         # Future annotations never defer the class argument of a runtime type check.
         if (isinstance(node, ast.Call) and len(node.args) >= 2
                 and ast.unparse(node.func) in ("isinstance", "issubclass", "builtins.isinstance", "builtins.issubclass")):
             expression = node.args[1]
-        elif not deferred:
-            expression = getattr(node, "annotation", None) or getattr(node, "returns", None)
+        elif not deferred and isinstance(node, (ast.arg, ast.AnnAssign)):
+            expression = node.annotation
+        elif not deferred and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            expression = node.returns
         else:
             continue
         if expression and any(isinstance(part, ast.BitOr) for part in ast.walk(expression)):
@@ -100,7 +105,7 @@ def check_python39(source, label):
 def check_sqlite_python(source):
     tree = ast.parse(source)
     connects = {"sqlite3.connect"}
-    assignments = {}
+    assignments: dict[str, list[ast.expr]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for name in node.names:
@@ -110,6 +115,13 @@ def check_sqlite_python(source):
             connects.update(name.asname or name.name for name in node.names if name.name == "connect")
         elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             assignments.setdefault(node.targets[0].id, []).append(node.value)
+
+    def assigned_value(expr):
+        if isinstance(expr, ast.Name):
+            values = assignments.get(expr.id, [])
+            if len(values) == 1 and values[0].lineno <= expr.lineno:
+                return values[0]
+        return expr
 
     count = 0
     for call in ast.walk(tree):
@@ -124,23 +136,25 @@ def check_sqlite_python(source):
         uri = keywords.get("uri")
         if not isinstance(uri, ast.Constant) or uri.value is not True:
             raise AssertionError(f"{prefix} requires uri=True")
-        if isinstance(database, ast.Name):
-            values = assignments.get(database.id, [])
-            if len(values) == 1 and values[0].lineno <= call.lineno:
-                database = values[0]
-        # Only a guaranteed trailing literal counts. A string in a branch or a
-        # function argument says nothing about the resulting database URI.
+        # SQLite interprets a plain path plus query parameters as a filename,
+        # even with uri=True. Check the encoded file URI as well as its suffix.
+        database = assigned_value(database)
+        if isinstance(database, ast.Constant) and isinstance(database.value, str):
+            if re.fullmatch(r"file:[^?#]+" + re.escape(READ_ONLY), database.value):
+                continue
+            raise AssertionError(f"{prefix} requires a read-only file URI")
         if isinstance(database, ast.BinOp) and isinstance(database.op, ast.Add):
-            tail = database.right
-        elif isinstance(database, ast.JoinedStr) and database.values:
-            tail = database.values[-1]
+            base, tail = database.left, database.right
+        elif (isinstance(database, ast.JoinedStr) and len(database.values) == 2
+              and isinstance(database.values[0], ast.FormattedValue)
+              and database.values[0].format_spec is None and database.values[0].conversion == -1):
+            base, tail = database.values[0].value, database.values[1]
         else:
-            tail = database
-        if not (isinstance(tail, ast.Constant) and isinstance(tail.value, str)
-                and tail.value.endswith(READ_ONLY)):
-            raise AssertionError(f"{prefix} requires a final {READ_ONLY}")
-        if tail is database and not re.fullmatch(r"file:[^?#]+" + re.escape(READ_ONLY), tail.value):
-            raise AssertionError(f"{prefix} requires a file URI")
+            raise AssertionError(f"{prefix} requires a read-only file URI")
+        base = assigned_value(base)
+        if not (isinstance(base, ast.Call) and isinstance(base.func, ast.Attribute)
+                and base.func.attr == "as_uri" and isinstance(tail, ast.Constant) and tail.value == READ_ONLY):
+            raise AssertionError(f"{prefix} requires as_uri() followed by {READ_ONLY}")
     return count
 
 
@@ -164,9 +178,8 @@ def check_sqlite_cli(shell):
         for command in tokens:
             if re.search(r"""=['"]sqlite3$""", command):
                 raise AssertionError(f"SQLite command stored as a string in {line}")
-            if command == "readme_sqlite":
-                if not re.fullmatch(r'"\$\w+"', next(tokens, "")):
-                    raise AssertionError(f"Unquoted SQLite path in {line}")
+            if command == "readme_sqlite" and not re.fullmatch(r'"\$\w+"', next(tokens, "")):
+                raise AssertionError(f"Unquoted SQLite path in {line}")
             if command != "sqlite3":
                 continue
             count += 1
@@ -187,9 +200,9 @@ def check_sqlite_cli(shell):
 
 
 def local_links(content):
-    content = re.sub(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[ \t]*$", "", content, flags=re.M | re.S)
+    content = re.sub(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[ \t]*$", "", content, flags=re.MULTILINE | re.DOTALL)
     targets = re.findall(r"""(?:\]\(|^\[[^\n\]]+\]:[ \t]*|(?:src|href)=["'])([^\s)"']+)""",
-                         content, re.M)
+                         content, re.MULTILINE)
     for target in targets:
         url = urlsplit(target)
         if not url.scheme and not url.netloc and url.path:
@@ -215,14 +228,16 @@ class SkillIntegrityTests(unittest.TestCase):
             self.assertEqual(listing.get(key, repository), repository)
 
     def test_skill_frontmatter(self):
-        frontmatter = re.match(r"\A---\n(.*?)\n---\n", SKILL, re.S)
-        self.assertIsNotNone(frontmatter)
+        frontmatter = re.match(r"\A---\n(.*?)\n---\n", SKILL, re.DOTALL)
+        if frontmatter is None:
+            self.fail("Missing SKILL.md frontmatter")
         # Read the top-level name and folded description used by this skill.
         fields = frontmatter[1]
-        names = re.findall(r"^name:[ \t]*(\S+)[ \t]*$", fields, re.M)
+        names = re.findall(r"^name:[ \t]*(\S+)[ \t]*$", fields, re.MULTILINE)
         self.assertEqual(names, [manifest("plugin.json")["name"]])
-        description = re.search(r"^description:[ \t]*(.*)((?:\n[ \t]+.*)*)", fields, re.M)
-        self.assertIsNotNone(description)
+        description = re.search(r"^description:[ \t]*(.*)((?:\n[ \t]+.*)*)", fields, re.MULTILINE)
+        if description is None:
+            self.fail("Missing skill description")
         value = description[1].strip()
         if value in (">", "|", ">-", "|-"):
             value = description[2].strip()
@@ -252,13 +267,24 @@ class SkillIntegrityTests(unittest.TestCase):
         for source in ("with (\n    open('a') as a,\n    open('b') as b,\n):\n    pass",
                        "with (a, b):\n    pass", "x: int | str", "isinstance(x, int | str)",
                        future + "isinstance(x, int | str)", future + "issubclass(cls, A | B)"):
-            with self.subTest(source=source):
-                with self.assertRaises((AssertionError, SyntaxError)):
-                    check_python39(source, "invalid")
+            with self.subTest(source=source), self.assertRaises((AssertionError, SyntaxError)):
+                check_python39(source, "invalid")
 
     def test_sqlite_cli_uses_immutable_read_only_uris(self):
-        shells = re.findall(r"^```(?:bash|sh)\n(.*?)^```", SKILL, re.M | re.S)
+        shells = re.findall(r"^```(?:bash|sh)\n(.*?)^```", SKILL, re.MULTILINE | re.DOTALL)
         self.assertGreater(sum(check_sqlite_cli(shell) for shell in shells), 0)
+
+    def test_documented_shell_templates_parse_after_substitution(self):
+        shells = re.findall(r"^```(?:bash|sh)\n(.*?)^```", SKILL, re.MULTILINE | re.DOTALL)
+        self.assertTrue(shells)
+        placeholders = (r"<(?:YYYY-MM-DD|human-readable label, [^>]+|filesystem-safe slug, [^>]+"
+                        r"|candidate-paths|resolved-plan-files|resolved-plan-file-count|encoded)>")
+        for block in shells:
+            with self.subTest(first_line=block.splitlines()[0]):
+                result = subprocess.run(["bash", "-n"], input=re.sub(placeholders, "sample", block),
+                                        encoding="utf-8", capture_output=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotRegex(block, r""">\s*["']?/tmp/""")
 
     def test_editor_storage_paths(self):
         for editor in ("Cursor", "Trae"):
@@ -272,12 +298,12 @@ class SkillIntegrityTests(unittest.TestCase):
                         ["bash", "-eu", "-c", block + f'\necho "${variable}"'],
                         env={"OSTYPE": platform, "HOME": "/Home", "XDG_CONFIG_HOME": "/Linux Config",
                              "APPDATA": "/App Data"},
-                        capture_output=True, text=True, check=True,
+                        capture_output=True, encoding="utf-8", check=True,
                     )
                     self.assertEqual(result.stdout.strip(), f"{root}/{editor}/User/workspaceStorage")
 
     def test_sqlite_helper_passes_one_encoded_uri(self):
-        helper, = re.findall(r"^readme_sqlite\(\) \{.*?^\}", SKILL, re.M | re.S)
+        helper, = re.findall(r"^readme_sqlite\(\) \{.*?^\}", SKILL, re.MULTILINE | re.DOTALL)
         # Capture the actual argument vector without requiring the sqlite3 CLI.
         script = ('python3() { "$PYTHON" "$@"; }\n'
                   'sqlite3() { printf "%s\\n" "$@"; }\n' + helper + '\nreadme_sqlite "$1" "SELECT 1"')
@@ -286,12 +312,12 @@ class SkillIntegrityTests(unittest.TestCase):
             path.parent.mkdir()
             path.touch()
             args = ["bash", "-eu", "-c", script, "test", str(path)]
-            result = subprocess.run(args, env={"PYTHON": sys.executable}, capture_output=True, text=True, check=True)
+            result = subprocess.run(args, env={"PYTHON": sys.executable}, capture_output=True, encoding="utf-8", check=True)
             self.assertEqual(result.stdout.splitlines(), ["-readonly", path.as_uri() + READ_ONLY, "SELECT 1"])
             for suffix in ("-wal", "-journal"):
                 sidecar = Path(str(path) + suffix)
                 sidecar.write_bytes(b"pending")
-                result = subprocess.run(args, env={"PYTHON": sys.executable}, capture_output=True, text=True, check=False)
+                result = subprocess.run(args, env={"PYTHON": sys.executable}, capture_output=True, encoding="utf-8", check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("journal", result.stderr)
@@ -306,9 +332,8 @@ class SkillIntegrityTests(unittest.TestCase):
         for command in ("sqlite3 -readonly foo.db", 'sqlite3 "file:$db?mode=ro&immutable=1"',
                         'sqlite3 "${uri}?mode=ro&immutable=1"', 'sqlite3 $db',
                         'readme_sqlite $db ".tables"', """TSQ='sqlite3 file:'"$db"'?mode=ro&immutable=1'"""):
-            with self.subTest(command=command):
-                with self.assertRaises(AssertionError):
-                    check_sqlite_cli(command)
+            with self.subTest(command=command), self.assertRaises(AssertionError):
+                check_sqlite_cli(command)
 
     def test_sqlite_python_uses_immutable_read_only_uris(self):
         count = 0
@@ -319,6 +344,7 @@ class SkillIntegrityTests(unittest.TestCase):
 
     def test_sqlite_python_guard(self):
         valid = ('import sqlite3 as sq\nfrom sqlite3 import connect as db\n'
+                 'uri = path.as_uri()\n'
                  'full_uri = uri + "?mode=ro&immutable=1"\n'
                  'sq.connect(database=full_uri, uri=True)\n'
                  'db(f"{uri}?mode=ro&immutable=1", uri=True)')
@@ -328,13 +354,15 @@ class SkillIntegrityTests(unittest.TestCase):
                        "from sqlite3 import connect as db\ndb(path)",
                        "sqlite3.connect(database=path)", "sqlite3.connect(uri=True)",
                        'sqlite3.connect("path?mode=ro&immutable=1", uri=True)',
+                       'sqlite3.connect(path + "?mode=ro&immutable=1", uri=True)',
+                       'sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)',
+                       'sqlite3.connect(path.as_uri() + "?mode=rw#?mode=ro&immutable=1", uri=True)',
                        'sqlite3.connect("file:db#lost?mode=ro&immutable=1", uri=True)',
                        'sqlite3.connect(path if cond else "?mode=ro&immutable=1", uri=True)',
                        'sqlite3.connect(f"file:db?mode=ro&immutable=1{extra}", uri=True)',
                        'sqlite3.connect("file:db?mode=ro&immutable=1", uri=False)'):
-            with self.subTest(source=source):
-                with self.assertRaisesRegex(AssertionError, "SQLite connection"):
-                    check_sqlite_python(source)
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "SQLite connection"):
+                check_sqlite_python(source)
 
     def test_readme_local_links_and_images(self):
         for filename in ("README.md", "README.en.md", "examples/yearly/README.md",

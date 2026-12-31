@@ -36,7 +36,7 @@ class InstallTests(unittest.TestCase):
     def run_example(self, script):
         return subprocess.run(
             ["sh", "-eu", "-c", script], cwd=self.home, env={"HOME": str(self.home), "PATH": os.environ["PATH"]},
-            capture_output=True, text=True, check=False,
+            capture_output=True, encoding="utf-8", check=False,
         )
 
     def test_missing_or_incomplete_release_preserves_existing_copy(self):

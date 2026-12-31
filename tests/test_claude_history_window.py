@@ -22,7 +22,7 @@ class ClaudeHistoryTests(unittest.TestCase):
     def setUpClass(cls):
         skill = SKILL.read_text(encoding="utf-8")
         section = skill.split("### 2.2 ", 1)[1].split("### 2.3 ", 1)[0]
-        cls.snippet, = re.findall(r"```bash\n(.*?)\n```", section, re.S)
+        cls.snippet, = re.findall(r"```bash\n(.*?)\n```", section, re.DOTALL)
         codex = skill.split("### 3.2 ", 1)[1].split("### 3.3 ", 1)[0]
         invocation, = re.findall(r"```bash\n(.*?)\n```", codex, re.DOTALL)
         cls.codex_snippet = cls.snippet.rsplit("\nreadme_history claude", 1)[0] + "\n" + invocation
@@ -99,10 +99,11 @@ class ClaudeHistoryTests(unittest.TestCase):
         self.assertEqual(self.query(entries, "America/New_York", **MAY), ["1 /start", "total=2 cmd=1 plain=1"])
 
     def test_bad_lines_undated_entries_and_non_string_displays(self):
-        entries = [b"{broken", b"\xff", b"", [], None, 23, "text", {"display": "/missing"}]
-        entries.extend({"timestamp": value, "display": "/bad"} for value in (
+        entries: list[object] = [b"{broken", b"\xff", b"", [], None, 23, "text", {"display": "/missing"}]
+        invalid: tuple[object, ...] = (
             None, True, "2026-05-01T12:00:00", "2026-05-01", "invalid", {}, float("nan"), float("inf"),
-        ))
+        )
+        entries.extend({"timestamp": value, "display": "/bad"} for value in invalid)
         entries.extend({"timestamp": "2026-05-02T00:00:00Z", "display": value}
                        for value in (None, 123, ["/bad"], "/ok arg"))
         self.assertEqual(self.query(entries, **MAY), ["1 /ok", "total=4 cmd=1 plain=3"])

@@ -99,8 +99,8 @@ DATE=$(date +%Y%m%d)
 readme_sqlite() {
   local uri
   uri=$(python3 - "$1" <<'PY'
-from pathlib import Path
 import sys
+from pathlib import Path
 
 try:
     path = Path(sys.argv[1]).resolve(strict=True)
@@ -108,7 +108,7 @@ try:
         sidecar = Path(str(path) + suffix)
         if sidecar.exists() and sidecar.stat().st_size:
             sys.exit("SQLite journal present; skip this source until cleanly closed")
-    print(path.as_uri())
+    print(path.as_uri(), end="")
 except (OSError, RuntimeError):
     sys.exit("SQLite database unavailable")
 PY
@@ -169,12 +169,13 @@ a day can have 23 or 25 hours across daylight saving time.
 # Python's date arithmetic counts calendar days independently of the timezone.
 read -r WINDOW_DAYS PREV_START < <(
   python3 - "$REPORT_START" "$REPORT_END_EXCL" <<'PY'
-from datetime import date, timedelta
 import sys
+from datetime import date, timedelta
 
 start, end = map(date.fromisoformat, sys.argv[1:])
 days = (end - start).days
-sys.stdout.reconfigure(newline="\n")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(newline="\n")
 print(days, start - timedelta(days=days))
 PY
 )
@@ -225,14 +226,15 @@ Step 3.2 复用 `readme_history` 定义。单独分析 Codex 时只定义函数�
 readme_history() {
   [ -f "$HOME/.$1/history.jsonl" ] || return 0
   python3 - "$HOME/.$1/history.jsonl" "$1" "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
-from collections import Counter
-from datetime import date, datetime
 import json
 import re
 import sys
+from collections import Counter
+from datetime import date, datetime
 
 path, source, requested, start, end = sys.argv[1:]
-sys.stdout.reconfigure(errors="backslashreplace")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="backslashreplace", newline="\n")
 window = (date.fromisoformat(start), date.fromisoformat(end)) if requested == "1" else None
 
 # Python 3.9 needs 3 or 6 fractional digits and an offset with a colon.
@@ -268,13 +270,13 @@ def local_day(value):
     return None
 
 total = 0
-commands = Counter()
+commands: Counter[str] = Counter()
 sessions = set()
-sample = []
+sample: list[str] = []
 with open(path, "rb") as history:
-    for line in history:
+    for raw in history:
         try:
-            entry = json.loads(line.decode("utf-8-sig"))
+            entry = json.loads(raw.decode("utf-8-sig"))
         except (ValueError, RecursionError):
             continue
         if not isinstance(entry, dict):
@@ -422,8 +424,8 @@ CODEX_DB="$HOME/.codex/state_5.sqlite"
 THREAD_FILTER=1
 if [ "${WINDOW_REQUESTED:-0}" = 1 ]; then
   THREAD_FILTER=$(python3 - "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
-from datetime import date, datetime, time
 import sys
+from datetime import date, datetime, time
 
 try:
     start, end = (int(datetime.combine(date.fromisoformat(day), time.min).timestamp())
@@ -432,7 +434,7 @@ except (OSError, OverflowError, ValueError):
     sys.exit("Invalid Codex report window")
 if start >= end:
     sys.exit("Invalid Codex report window")
-print(f"created_at >= {start} AND created_at < {end}")
+print(f"created_at >= {start} AND created_at < {end}", end="")
 PY
   ) || exit 1
 fi
@@ -803,18 +805,22 @@ AG_UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
 # Activity by local day and month from metadata updatedAt
 python3 - "$AG_BRAIN" "$AG_UUID_RE" "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
-from collections import Counter
-from datetime import date, datetime
 import json
-from pathlib import Path
 import re
 import sys
+from collections import Counter
+from datetime import date, datetime
+from pathlib import Path
 
 brain, uuid_pattern, window_requested, start, end = sys.argv[1:]
 window = (date.fromisoformat(start), date.fromisoformat(end)) if window_requested == "1" else None
-sys.stdout.reconfigure(errors="backslashreplace")
-days, months, types = Counter(), Counter(), Counter()
-summaries, headings = [], []
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="backslashreplace", newline="\n")
+days: Counter[str] = Counter()
+months: Counter[str] = Counter()
+types: Counter[str] = Counter()
+summaries: list[str] = []
+headings: list[str] = []
 tasks = files = lines = chars = checkboxes = 0
 markdown = re.compile(r"(?:task|implementation_plan|walkthrough)\.md(?:\.resolved(?:\.[0-9]+)?)?")
 
@@ -974,16 +980,17 @@ if [ -f "$CURSOR_GLOBAL" ]; then
 
   # 以下 Python 脚本的首行是会话总数，之后最多 300 行 TSV 元数据，不输出对话正文。
   python3 - "$CURSOR_GLOBAL" "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
-from contextlib import closing
-from datetime import date, datetime
 import json
-from pathlib import Path
 import re
 import sqlite3
 import sys
+from contextlib import closing
+from datetime import date, datetime
+from pathlib import Path
 
-path, requested, start, end = sys.argv[1:]
-sys.stdout.reconfigure(errors="backslashreplace")
+database, requested, start, end = sys.argv[1:]
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="backslashreplace", newline="\n")
 window = (date.fromisoformat(start), date.fromisoformat(end)) if requested == "1" else None
 
 # Python 3.9 needs 3 or 6 fractional digits and an offset with a colon.
@@ -1033,7 +1040,7 @@ def line_count(value):
     return value if type(value) is int and value >= 0 else 0
 
 try:
-    path = Path(path).resolve(strict=True)
+    path = Path(database).resolve(strict=True)
     for suffix in ("-wal", "-journal"):
         sidecar = Path(str(path) + suffix)
         if sidecar.exists() and sidecar.stat().st_size:
@@ -1041,7 +1048,9 @@ try:
     uri = path.as_uri()
     with closing(sqlite3.connect(uri + "?mode=ro&immutable=1", uri=True)) as db:
         row = db.execute("SELECT value FROM ItemTable WHERE key = 'composer.composerHeaders'").fetchone()
-    payload = row[0] if row else None
+    if not row or not isinstance(row[0], (str, bytes)):
+        sys.exit("Cursor composer headers unavailable")
+    payload = row[0]
     headers = json.loads(payload.removeprefix("\ufeff") if isinstance(payload, str) else payload)
 except (sqlite3.Error, OSError, RuntimeError, TypeError, ValueError):
     headers = None
@@ -1049,7 +1058,7 @@ if not isinstance(headers, dict) or not isinstance(headers.get("allComposers"), 
     sys.exit("Cursor composer headers unavailable")
 
 total = 0
-sample = []
+sample: list[str] = []
 for item in headers["allComposers"]:
     if not isinstance(item, dict):
         continue
@@ -1176,8 +1185,8 @@ If authenticated:
 # metrics.
 read -r GH_FROM GH_TO < <(
   python3 - "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PYTHON'
-from datetime import datetime, timedelta, timezone
 import sys
+from datetime import datetime, timedelta, timezone
 
 if sys.argv[1] == "1":
     # Interpret each midnight in local time; its UTC offset can change mid-window.
@@ -1187,6 +1196,8 @@ if sys.argv[1] == "1":
 else:
     end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     start = end - timedelta(days=365)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(newline="\n")
 print(*(value.isoformat().replace("+00:00", "Z") for value in (start, end)))
 PYTHON
 )
@@ -1275,11 +1286,11 @@ me=${me%"${me##*[![:space:]]}"}
 if [ "${WINDOW_REQUESTED:-0}" = "1" ]; then
   GIT_SINCE="$REPORT_START 00:00:00"
   GIT_BEFORE=$(python3 - "$REPORT_END_EXCL" <<'PYEND'
-from datetime import datetime, timedelta
 import sys
+from datetime import datetime, timedelta
 
 end = datetime.fromisoformat(sys.argv[1])
-print((end - timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S"))
+print((end - timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S"), end="")
 PYEND
   )
 else

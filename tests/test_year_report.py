@@ -1,5 +1,6 @@
 """Regression checks with synthetic counts and temporary SQLite fixtures only."""
 
+import importlib
 import io
 import json
 import os
@@ -18,8 +19,9 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "examples/yearly"
-sys.path.insert(0, str(ROOT / "skills/readme-skill/scripts"))
-import year_report as report  # noqa: E402
+SCRIPTS = ROOT / "skills/readme-skill/scripts"
+with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+    report = importlib.import_module("year_report")
 
 
 def counts(days=1, sessions=2, commits=None):
@@ -28,6 +30,13 @@ def counts(days=1, sessions=2, commits=None):
 
 def monthly(months, through="2024-02-29"):
     return json.dumps({"through": through, "months": months})
+
+
+def read_desc(svg_text):
+    desc = ElementTree.fromstring(svg_text).findtext("{http://www.w3.org/2000/svg}desc")
+    if not desc:
+        raise AssertionError("Expected a nonempty SVG description")
+    return desc
 
 
 class YearReportTests(unittest.TestCase):
@@ -57,7 +66,9 @@ class YearReportTests(unittest.TestCase):
         self.assertEqual(len(list(self.out.iterdir())), 4)
         for path in self.out.iterdir():
             with self.subTest(file=path.name):
-                self.assertEqual(path.read_bytes(), (SAMPLES / path.name).read_bytes())
+                # Normalize only the checked-out fixture when Git uses CRLF.
+                expected = (SAMPLES / path.name).read_text(encoding="utf-8")
+                self.assertEqual(path.read_bytes(), expected.encode())
                 text = path.read_text(encoding="utf-8")
                 self.assertIn("模拟数据" if "_zh" in path.name else "synthetic demo", text.lower())
                 for value in ("192", "546", "352", "2026-12-12"):
@@ -135,7 +146,7 @@ class YearReportTests(unittest.TestCase):
         self.assertNotIn("averaged", md)
         svg = ElementTree.fromstring(report.poster(through, rows, False, False))
         self.assertIn("0 recorded active days across 1 month. New sessions: 0. Local commits: 0.",
-                      svg.findtext("{*}desc"))
+                      svg.findtext("{*}desc") or "")
         self.assertFalse(any(rect.get("width") == "60" and rect.get("fill") != "#293248"
                              for rect in svg.findall(".//{*}rect")))
 
@@ -170,9 +181,9 @@ class YearReportTests(unittest.TestCase):
         self.assertIn("| 2024-01 | 2 | 3 | 5 |", table)
 
     def test_non_ascii_output_path_with_legacy_console(self):
-        out = self.directory / os.fsdecode("年报".encode("utf-8"))
+        out = self.directory / os.fsdecode("年报".encode())
         result = subprocess.run(
-            [sys.executable, report.__file__, "--demo", "--out", str(out)],
+            [sys.executable, SCRIPTS / "year_report.py", "--demo", "--out", str(out)],
             env=dict(os.environ, PYTHONIOENCODING="ascii", PYTHONUTF8="1"),
             capture_output=True, check=True,
         )
@@ -257,9 +268,9 @@ class YearReportTests(unittest.TestCase):
             return stream
 
         output, error = io.StringIO(), io.StringIO()
-        with patch.object(Path, "open", fail_second_write), redirect_stdout(output), redirect_stderr(error):
-            with self.assertRaises(SystemExit) as exit_code:
-                report.main(["--demo", "--out", str(self.out)])
+        failing_open = patch.object(Path, "open", fail_second_write)
+        with failing_open, redirect_stdout(output), redirect_stderr(error), self.assertRaises(SystemExit) as exit_code:
+            report.main(["--demo", "--out", str(self.out)])
         self.assertEqual(exit_code.exception.code, 2)
         self.assertIn("simulated disk full", error.getvalue())
         self.assertEqual(output.getvalue(), "")
@@ -530,7 +541,7 @@ class YearReportTests(unittest.TestCase):
         # 2024-12-31T20:00:00Z is 2024-12-31 in UTC / Los Angeles, and 2025-01-01 in Shanghai.
         ts = 1735675200
         path = self.make_db([ts])
-        script = ROOT / "skills/readme-skill/scripts/year_report.py"
+        script = SCRIPTS / "year_report.py"
 
         for tz, year, expected_month, expected_range in (
             ("UTC", "2024", "| 2024-12 | 1 | 1 | — |", "2024-01-01 — 2024-12-31"),
@@ -555,7 +566,7 @@ class YearReportTests(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 check=True,
             )
             self.assertIn(str(out), proc.stdout)
@@ -579,7 +590,8 @@ class YearReportTests(unittest.TestCase):
             ],
             env=dict(os.environ, TZ="Asia/Shanghai"),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            check=False,
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("no dated Codex threads", proc.stderr)
@@ -610,7 +622,7 @@ class YearReportTests(unittest.TestCase):
             self.run_cli("--input", str(big_json))
 
     def test_codex_rejects_incompatible_sqlite_schemas(self):
-        script = ROOT / "skills/readme-skill/scripts/year_report.py"
+        script = SCRIPTS / "year_report.py"
         cases = (
             (
                 "missing_threads_table",
@@ -646,7 +658,8 @@ class YearReportTests(unittest.TestCase):
                         str(out),
                     ],
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8",
+                    check=False,
                 )
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn(expected_error, proc.stderr)
@@ -659,18 +672,12 @@ class YearReportTests(unittest.TestCase):
                     self.assertFalse(Path(str(path) + suffix).exists())
 
     def test_svg_desc_includes_cutoff_and_headline_metrics_for_both_locales(self):
-        def read_desc(svg_text):
-            svg = ElementTree.fromstring(svg_text)
-            desc = svg.find("{http://www.w3.org/2000/svg}desc")
-            self.assertIsNotNone(desc)
-            return desc.text or ""
-
         # Demo posters: cutoff, active days/months, new sessions and local commits.
         for locale, expected in (
             (
                 "en",
-                "Through 2026-12-12: 192 recorded active days across 12 months. "
-                "New sessions: 546. Local commits: 352 (11 / 12 months recorded).",
+                ("Through 2026-12-12: 192 recorded active days across 12 months. "
+                 "New sessions: 546. Local commits: 352 (11 / 12 months recorded)."),
             ),
             (
                 "zh",
@@ -731,12 +738,6 @@ class YearReportTests(unittest.TestCase):
         self.assertIn("每活跃日会话数：无记录。", zh_codex_zero)
 
     def test_svg_desc_reports_partial_session_and_commit_coverage_independently(self):
-        def read_desc(svg_text):
-            svg = ElementTree.fromstring(svg_text)
-            desc = svg.find("{http://www.w3.org/2000/svg}desc")
-            self.assertIsNotNone(desc)
-            return desc.text or ""
-
         # Identical headline totals (active=4, sessions=5, commits=2), different coverage.
         through, full_rows = report.parse(monthly({"01": counts(3, 3, 2), "02": counts(1, 2, 0)}))
         _, partial_both = report.parse(monthly({"01": counts(3, 5, 2), "02": counts(1, None, None)}))
@@ -786,7 +787,7 @@ class YearReportTests(unittest.TestCase):
         self.assertIn("新会话：0（有记录的月份 1 / 2）。本地提交：无记录。", zh_zero)
 
     def test_monthly_json_input_size_boundary(self):
-        script = ROOT / "skills/readme-skill/scripts/year_report.py"
+        script = SCRIPTS / "year_report.py"
         payload = monthly({"01": counts(3, 5, 2), "02": counts(4, 6, 1)}, "2024-02-29")
         base_bytes = payload.encode("utf-8")
         self.assertLess(len(base_bytes), 65536)
@@ -813,7 +814,8 @@ class YearReportTests(unittest.TestCase):
                 str(ok_out),
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            check=False,
         )
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
         md_path = ok_out / "year_20240229_en.md"
@@ -836,7 +838,8 @@ class YearReportTests(unittest.TestCase):
                 str(fail_out),
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            check=False,
         )
         self.assertNotEqual(fail_proc.returncode, 0)
         self.assertIn("expected a local JSON file up to 64 KiB", fail_proc.stderr)
