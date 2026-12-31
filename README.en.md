@@ -109,7 +109,9 @@ mkdir -p ~/.claude/skills
 test -e ~/.claude/skills/readme-skill || cp -R Readme.skill-2.6.0/skills/readme-skill ~/.claude/skills/readme-skill
 ```
 
-**Upgrade an existing copied directory (reversible)**: if `~/.claude/skills/readme-skill` is a symlink to a local git clone, update that clone (for example with `git pull`) instead of replacing the link with a copied folder. For an existing copied directory, move it to a backup outside the skill discovery directory (`~/.claude/skills/`), install the new full folder, and verify that both `SKILL.md` and `scripts/year_report.py` came from that release (for Codex, replace `.claude` with `.codex` below):
+**Upgrading an existing copy**
+
+If `~/.claude/skills/readme-skill` is a symlink to a local git clone, update that clone (for example with `git pull`) instead of replacing the link with a copied folder. The commands stage and verify `SKILL.md`, `scripts/year_report.py` and `scripts/year_demo.json` before moving your current copy to a backup outside `~/.claude/skills/`. For Codex, replace `.claude` with `.codex` below.
 
 ```sh
 release_dir="Readme.skill-2.6.0/skills/readme-skill"
@@ -119,16 +121,28 @@ backup="$HOME/.claude/readme-skill-backup-$(date +%Y%m%d%H%M%S)"
 if [ -L "$target" ]; then
   echo "Symlink detected at $target; update your git clone instead."
 elif [ -d "$target" ]; then
-  test ! -e "$backup" &&
+  test ! -e "$backup" && test ! -L "$backup" &&
+  test -f "$release_dir/SKILL.md" &&
+  test -f "$release_dir/scripts/year_report.py" &&
+  test -f "$release_dir/scripts/year_demo.json" &&
+  stage=$(mktemp -d "$HOME/.claude/readme-skill-stage.XXXXXXXX") &&
+  cp -R "$release_dir" "$stage/new" &&
+  cmp -s "$release_dir/SKILL.md" "$stage/new/SKILL.md" &&
+  cmp -s "$release_dir/scripts/year_report.py" "$stage/new/scripts/year_report.py" &&
+  cmp -s "$release_dir/scripts/year_demo.json" "$stage/new/scripts/year_demo.json" &&
   mv "$target" "$backup" &&
-  cp -R "$release_dir" "$target" &&
-  cmp -s "$release_dir/SKILL.md" "$target/SKILL.md" &&
-  cmp -s "$release_dir/scripts/year_report.py" "$target/scripts/year_report.py" &&
-  echo "Upgraded; previous copy saved at $backup"
+  if mv "$stage/new" "$target"; then
+    rmdir "$stage"
+    echo "Upgraded. Previous copy saved at $backup"
+  else
+    if [ ! -e "$target" ] && [ ! -L "$target" ]; then mv "$backup" "$target"; fi
+    echo "Upgrade failed. Check $target and $backup." >&2
+    false
+  fi
 fi
 ```
 
-Any local edits or extra files remain in `"$backup"` so you can copy them back after upgrading. To roll back, verify `"$backup"` exists first and move `"$target"` aside instead of deleting it:
+Any local edits or extra files remain in `"$backup"` so you can copy them back after upgrading. To roll back in the same shell, verify `"$backup"` exists first and move `"$target"` aside instead of deleting it.
 
 ```sh
 rollback_aside="$HOME/.claude/readme-skill-rollback-$(date +%Y%m%d%H%M%S)"
@@ -146,10 +160,18 @@ digest = hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()
 sys.exit(digest != "25ecded90f7fbfffa82648416bdad288bcb6c4f1300ed2660909c5eec4ae01da")
 ' "$backup/SKILL.md"; }
 } &&
-test ! -e "$rollback_aside" &&
+test ! -e "$rollback_aside" && test ! -L "$rollback_aside" &&
+test ! -L "$target" &&
 { test ! -e "$target" || mv "$target" "$rollback_aside"; } &&
-mv "$backup" "$target" &&
-echo "Rolled back to $backup (previous install moved to $rollback_aside)"
+if mv "$backup" "$target"; then
+  echo "Restored $target from $backup"
+else
+  if [ -d "$rollback_aside" ] && [ ! -e "$target" ] && [ ! -L "$target" ]; then
+    mv "$rollback_aside" "$target"
+  fi
+  echo "Rollback failed. Check $target and $backup." >&2
+  false
+fi
 ```
 
 The v2.5.1 skill directory contained only `SKILL.md`. The command uses Python 3 to verify an exact copy of that release file before allowing a rollback without the annual renderer. If `"$backup"` is missing, is a symlink, or does not contain the expected skill files, the command stops without modifying `"$target"`. Delete the backup and rollback directories once you no longer need them.

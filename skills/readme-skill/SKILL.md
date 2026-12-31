@@ -92,6 +92,30 @@ validate the SVG. For this full profile, follow the steps below without writing 
 # Stay in the requested output workspace. Do not write into a personal skills directory.
 mkdir -p output
 DATE=$(date +%Y%m%d)
+
+# Use this helper in every shell running the SQLite queries below (Steps 3, 3b, 3c, 3e).
+# Encode the path before appending query parameters, and pass the URI as one argument.
+# Immutable reads ignore pending writes. Skip such databases without touching their journals.
+readme_sqlite() {
+  local uri
+  uri=$(python3 - "$1" <<'PY'
+import sys
+from pathlib import Path
+
+try:
+    path = Path(sys.argv[1]).resolve(strict=True)
+    for suffix in ("-wal", "-journal"):
+        sidecar = Path(str(path) + suffix)
+        if sidecar.exists() and sidecar.stat().st_size:
+            sys.exit("SQLite journal present; skip this source until cleanly closed")
+    print(path.as_uri(), end="")
+except (OSError, RuntimeError):
+    sys.exit("SQLite database unavailable")
+PY
+  ) || return 1
+  shift
+  sqlite3 -readonly "${uri}?mode=ro&immutable=1" "$@"
+}
 ```
 
 Decide anonymization mode (default = on). Build an in-memory mapping
@@ -145,12 +169,13 @@ a day can have 23 or 25 hours across daylight saving time.
 # Python's date arithmetic counts calendar days independently of the timezone.
 read -r WINDOW_DAYS PREV_START < <(
   python3 - "$REPORT_START" "$REPORT_END_EXCL" <<'PY'
-from datetime import date, timedelta
 import sys
+from datetime import date, timedelta
 
 start, end = map(date.fromisoformat, sys.argv[1:])
 days = (end - start).days
-sys.stdout.reconfigure(newline="\n")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(newline="\n")
 print(days, start - timedelta(days=days))
 PY
 )
@@ -194,24 +219,101 @@ profile 模式才能直接当总量使用。若某个 Claude 字段只有全局�
 ### 2.2 Slash-command 热度
 
 `~/.claude/history.jsonl` —— 每行 `{display, timestamp, project, sessionId}`。
+Step 3.2 复用 `readme_history` 定义。单独分析 Codex 时只定义函数，跳过 Claude 调用。
 
 ```bash
-# Top 15 slash commands
-jq -r 'select(.display | startswith("/")) | (.display | split(" ")[0])' \
-   ~/.claude/history.jsonl | sort | uniq -c | sort -rn | head -15
+# 只统计有效 JSON 对象。窗口模式先按本地日期过滤，跳过无时间或无时区的记录。
+readme_history() {
+  [ -f "$HOME/.$1/history.jsonl" ] || return 0
+  python3 - "$HOME/.$1/history.jsonl" "$1" "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
+import json
+import re
+import sys
+from collections import Counter
+from datetime import date, datetime
 
-# 总条数 vs 命令条数 vs 直接 prompt 条数
-total=$(wc -l < ~/.claude/history.jsonl)
-cmd=$(jq -r 'select(.display | startswith("/")) | .display' ~/.claude/history.jsonl | wc -l)
-echo "total=$total cmd=$cmd plain=$((total - cmd))"
-```
+path, source, requested, start, end = sys.argv[1:]
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="backslashreplace", newline="\n")
+window = (date.fromisoformat(start), date.fromisoformat(end)) if requested == "1" else None
 
-时间窗口模式下，所有 `history.jsonl` 统计先过滤：
+# Python 3.9 needs 3 or 6 fractional digits and an offset with a colon.
+ISO_TIME = re.compile(
+    r"(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2})(?::(\d{2})(?:[.,](\d+))?)?"
+    r"([Zz]|[+-]\d{2}(?::?[0-5]\d)?)"
+)
 
-```bash
-jq --arg start "$REPORT_START" --arg end "$REPORT_END_EXCL" '
-  select((.timestamp // "")[0:10] >= $start and (.timestamp // "")[0:10] < $end)
-' ~/.claude/history.jsonl
+def local_day(value):
+    try:
+        if isinstance(value, str) and value.isdecimal():
+            value = int(value)
+        if type(value) in (int, float):
+            # Modern Unix timestamps have ten digits in seconds, thirteen in ms.
+            if 1e12 <= value < 1e13:
+                value /= 1000
+            if 1e9 <= value < 1e10:
+                return datetime.fromtimestamp(value).date()
+        elif isinstance(value, str):
+            match = ISO_TIME.fullmatch(value)
+            if match:
+                stamp, seconds, fraction, offset = match.groups()
+                stamp += ":" + (seconds or "00")
+                if fraction:
+                    stamp += "." + fraction[:6].ljust(6, "0")
+                if offset in ("Z", "z"):
+                    offset = "+00:00"
+                elif ":" not in offset:
+                    offset = offset[:3] + ":" + (offset[3:] or "00")
+                return datetime.fromisoformat(stamp + offset).astimezone().date()
+    except (ValueError, OSError, OverflowError):
+        pass
+    return None
+
+total = 0
+commands: Counter[str] = Counter()
+sessions = set()
+sample: list[str] = []
+with open(path, "rb") as history:
+    for raw in history:
+        try:
+            entry = json.loads(raw.decode("utf-8-sig"))
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if window:
+            day = local_day(entry.get("ts" if source == "codex" else "timestamp"))
+            if day is None or not window[0] <= day < window[1]:
+                continue
+        total += 1
+        if source == "codex":
+            session = entry.get("session_id")
+            if isinstance(session, str) and session:
+                sessions.add(session)
+            text = entry.get("text")
+            if isinstance(text, str) and len(sample) < 300:
+                sample.extend(text.splitlines()[:300 - len(sample)])
+            continue
+        display = entry.get("display")
+        if isinstance(display, str) and display.startswith("/"):
+            token = display.split(maxsplit=1)[0]
+            if len(token) > 1 and "/" not in token[1:] and token.isprintable():
+                commands[token] += 1
+
+if source == "codex":
+    print(f"total={total} sessions={len(sessions)}")
+    for line in sample:
+        print(line)
+    sys.exit()
+
+cmd = sum(commands.values())
+ranked = sorted(commands.items(), key=lambda pair: (pair[1], pair[0]), reverse=True)
+for name, count in ranked[:15]:
+    print(f"{count:7} {name}")
+print(f"total={total} cmd={cmd} plain={total - cmd}")
+PY
+}
+readme_history claude
 ```
 
 记录：`/effort`、`/plan`、`/skill*`、`/usage`、`/clear`、`/resume`、`/compact`、`/init` 各自次数。
@@ -225,17 +327,24 @@ original path itself contains `-`).
 ```bash
 # Top 15 by session-file count
 for d in ~/.claude/projects/*/; do
+  [ -d "$d" ] || continue
   n=$(ls "$d"*.jsonl 2>/dev/null | wc -l | tr -d ' ')
   echo "$n $(basename "$d")"
 done | sort -rn | head -15
 ```
 
-To recover the canonical real path (so you can run `git log` later), read
-the `cwd` field from the first JSONL in each dir:
+For Git attribution, use the first nonempty `cwd` in each project's session files.
+Some sessions start with metadata that has no working directory.
 
 ```bash
-head -1 ~/.claude/projects/<encoded>/*.jsonl 2>/dev/null \
-  | jq -r 'select(.cwd) | .cwd' | head -1
+for session in "$HOME/.claude/projects/<encoded>"/*.jsonl; do
+  [ -f "$session" ] && [ ! -L "$session" ] || continue
+  cwd=$(jq -Rnr 'first(inputs | fromjson? | objects | .cwd | strings | select(length > 0))' "$session") || continue
+  if [ -n "$cwd" ]; then
+    printf '%s\n' "$cwd"
+    break
+  fi
+done
 ```
 
 ### 2.4 计划与 skill 自研
@@ -315,80 +424,86 @@ The primary analytics store is `~/.codex/state_5.sqlite`, table `threads`.
 **Always open with `mode=ro`** so you can never write:
 
 ```bash
-SQ='sqlite3 file:'"$HOME"'/.codex/state_5.sqlite?mode=ro&immutable=1'
+CODEX_DB="$HOME/.codex/state_5.sqlite"
 
-# If WINDOW_REQUESTED=1, compute unix-second bounds once and add the filter to
-# every threads query below. For queries that already have WHERE, append `AND`.
-FROM_TS=$(date -j -f "%Y-%m-%d" "$REPORT_START" +%s 2>/dev/null || true)
-TO_TS=$(date -j -f "%Y-%m-%d" "$REPORT_END_EXCL" +%s 2>/dev/null || true)
-# created_at >= FROM_TS AND created_at < TO_TS
+# Compute both local midnights independently, including across DST changes.
+# Only interpolate validated integer seconds. Invalid windows must stop the queries.
+THREAD_FILTER=1
+if [ "${WINDOW_REQUESTED:-0}" = 1 ]; then
+  THREAD_FILTER=$(python3 - "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
+import sys
+from datetime import date, datetime, time
+
+try:
+    start, end = (int(datetime.combine(date.fromisoformat(day), time.min).timestamp())
+                  for day in sys.argv[1:])
+except (OSError, OverflowError, ValueError):
+    sys.exit("Invalid Codex report window")
+if start >= end:
+    sys.exit("Invalid Codex report window")
+print(f"created_at >= {start} AND created_at < {end}", end="")
+PY
+  ) || exit 1
+fi
 
 # Aggregate
-$SQ "SELECT COUNT(*), SUM(tokens_used), MIN(created_at), MAX(created_at) FROM threads;"
+readme_sqlite "$CODEX_DB" "SELECT COUNT(*), SUM(tokens_used), MIN(created_at), MAX(created_at) FROM threads WHERE $THREAD_FILTER;"
 
 # Model breakdown (note: empty/NULL model = older sessions, label as 'Codex (未标注)')
-$SQ "SELECT COALESCE(NULLIF(model,''),'Codex(未标注)'), COUNT(*), SUM(tokens_used) \
-     FROM threads GROUP BY 1 ORDER BY 3 DESC;"
+readme_sqlite "$CODEX_DB" "SELECT COALESCE(NULLIF(model,''),'Codex(未标注)'), COUNT(*), SUM(tokens_used) \
+     FROM threads WHERE $THREAD_FILTER GROUP BY 1 ORDER BY 3 DESC;"
 
 # Reasoning effort distribution (xhigh / high / medium / low / unspecified)
-$SQ "SELECT COALESCE(NULLIF(reasoning_effort,''),'unspecified'), COUNT(*) \
-     FROM threads GROUP BY 1 ORDER BY 2 DESC;"
+readme_sqlite "$CODEX_DB" "SELECT COALESCE(NULLIF(reasoning_effort,''),'unspecified'), COUNT(*) \
+     FROM threads WHERE $THREAD_FILTER GROUP BY 1 ORDER BY 2 DESC;"
 
 # Top 15 working dirs
-$SQ "SELECT cwd, COUNT(*), SUM(tokens_used) FROM threads \
-     WHERE cwd != '' GROUP BY cwd ORDER BY 2 DESC LIMIT 15;"
+readme_sqlite "$CODEX_DB" "SELECT cwd, COUNT(*), SUM(tokens_used) FROM threads WHERE $THREAD_FILTER AND cwd != '' GROUP BY cwd ORDER BY 2 DESC LIMIT 15;"
 
 # Calendar buckets use the local timezone, matching the CLI timeline and active days.
 # Keep time-window filters on the original Unix-second created_at values.
 # Hour-of-day heatmap
-$SQ "SELECT strftime('%H', datetime(created_at,'unixepoch','localtime')), COUNT(*) \
-     FROM threads GROUP BY 1 ORDER BY 1;"
+readme_sqlite "$CODEX_DB" "SELECT strftime('%H', datetime(created_at,'unixepoch','localtime')), COUNT(*) \
+     FROM threads WHERE $THREAD_FILTER GROUP BY 1 ORDER BY 1;"
 
 # Day-of-activity timeseries
-$SQ "SELECT date(created_at,'unixepoch','localtime'), COUNT(*) FROM threads GROUP BY 1;"
+readme_sqlite "$CODEX_DB" "SELECT date(created_at,'unixepoch','localtime'), COUNT(*) FROM threads WHERE $THREAD_FILTER GROUP BY 1;"
 
-# Sample titles + first user messages for keyword extraction (titles only — no body)
-$SQ "SELECT title FROM threads WHERE title != '' ORDER BY created_at DESC LIMIT 200;"
-$SQ "SELECT first_user_message FROM threads WHERE first_user_message != '' \
+# Sample titles + first user messages for keyword extraction (full profile and monthly reports only)
+readme_sqlite "$CODEX_DB" "SELECT title FROM threads WHERE $THREAD_FILTER AND title != '' ORDER BY created_at DESC LIMIT 200;"
+readme_sqlite "$CODEX_DB" "SELECT first_user_message FROM threads WHERE $THREAD_FILTER AND first_user_message != '' \
      ORDER BY created_at DESC LIMIT 200;"
 
 # CLI versions used (Codex evolution signal)
-$SQ "SELECT cli_version, COUNT(*) FROM threads WHERE cli_version != '' \
+readme_sqlite "$CODEX_DB" "SELECT cli_version, COUNT(*) FROM threads WHERE $THREAD_FILTER AND cli_version != '' \
      GROUP BY 1 ORDER BY 2 DESC LIMIT 10;"
 
 # --- 以下为 v2.0 新增查询 ---
 
 # 月度聚合（Evolution 曲线用）
-$SQ "SELECT strftime('%Y-%m', datetime(created_at,'unixepoch','localtime')), COUNT(*), \
+readme_sqlite "$CODEX_DB" "SELECT strftime('%Y-%m', datetime(created_at,'unixepoch','localtime')), COUNT(*), \
      SUM(tokens_used), COALESCE(NULLIF(model,''),'unknown') \
-     FROM threads GROUP BY 1,4 ORDER BY 1,3 DESC;"
+     FROM threads WHERE $THREAD_FILTER GROUP BY 1,4 ORDER BY 1,3 DESC;"
 
 # CLI 版本时间线（Evolution 曲线用）
-$SQ "SELECT cli_version, MIN(date(created_at,'unixepoch','localtime')), \
+readme_sqlite "$CODEX_DB" "SELECT cli_version, MIN(date(created_at,'unixepoch','localtime')), \
      MAX(date(created_at,'unixepoch','localtime')), COUNT(*) \
-     FROM threads WHERE cli_version != '' GROUP BY 1 ORDER BY 2;"
+     FROM threads WHERE $THREAD_FILTER AND cli_version != '' GROUP BY 1 ORDER BY 2;"
 
 # 每项目 token 消耗（双工具编排分析用）
-$SQ "SELECT cwd, COALESCE(NULLIF(model,''),'unknown'), COUNT(*), SUM(tokens_used) \
-     FROM threads WHERE cwd != '' GROUP BY 1,2 ORDER BY 1,4 DESC;"
+readme_sqlite "$CODEX_DB" "SELECT cwd, COALESCE(NULLIF(model,''),'unknown'), COUNT(*), SUM(tokens_used) \
+     FROM threads WHERE $THREAD_FILTER AND cwd != '' GROUP BY 1,2 ORDER BY 1,4 DESC;"
 ```
 
 ### 3.2 Codex 全局历史
 
-`~/.codex/history.jsonl` — `{session_id, ts, text}`. Sample for keywords:
+`~/.codex/history.jsonl` — `{session_id, ts, text}`. In the same shell as the
+Step 2.2 function definition, count prompts and distinct sessions, then sample
+up to 300 lines for keywords. Filter by local date first, including Unix-second
+`ts` values. Keep the sample in memory and omit raw prompts from the report.
 
 ```bash
-wc -l ~/.codex/history.jsonl                                 # total prompts
-jq -r '.text' ~/.codex/history.jsonl | head -300 > /tmp/codex_text.txt   # corpus
-jq -r '.session_id' ~/.codex/history.jsonl | sort -u | wc -l # distinct sessions
-```
-
-时间窗口模式下，先按 `.ts` 过滤再做计数、关键词采样和 distinct sessions：
-
-```bash
-jq --arg start "$REPORT_START" --arg end "$REPORT_END_EXCL" '
-  select((.ts // "")[0:10] >= $start and (.ts // "")[0:10] < $end)
-' ~/.codex/history.jsonl
+readme_history codex
 ```
 
 ### 3.3 自研 artifacts
@@ -419,11 +534,9 @@ session 存到 `~/.kiro/sessions/cli/`（每个 session 两个文件：`<id>.jso
 
 KIRO_DB="$HOME/.local/share/kiro-cli/data.sqlite3"
 if [ -f "$KIRO_DB" ]; then
-  KSQ='sqlite3 file:'"$KIRO_DB"'?mode=ro&immutable=1'
-
   # 先 dump schema 再决定查询列名 —— Kiro CLI 仍在迭代，表名可能演进
-  $KSQ ".schema" | head -80
-  $KSQ ".tables"
+  readme_sqlite "$KIRO_DB" ".schema" | head -80
+  readme_sqlite "$KIRO_DB" ".tables"
 fi
 ```
 
@@ -473,7 +586,7 @@ report：
 ```bash
 for f in "$KIRO_SESS"/*.jsonl; do
   head -50 "$f" | jq -r 'select(.role == "user") | .content // empty' 2>/dev/null
-done | head -300 > /tmp/kiro_corpus.txt   # 关键词语料
+done | head -300   # 关键词语料
 ```
 
 ### 3b.3 Kiro 基础设施层（agents / skills / steering / prompts / mcp）
@@ -559,11 +672,14 @@ Trae 是字节跳动出的 AI IDE，基于 VS Code fork（Electron）。**chat �
 ### 3c.1 工作区数量与项目分布
 
 ```bash
-# macOS 路径（Linux 类似在 ~/.config/Trae/，Windows 在 %APPDATA%\Trae\）
-TRAE_BASE="$HOME/Library/Application Support/Trae"
+case "$OSTYPE" in
+  darwin*) TRAE_BASE="$HOME/Library/Application Support/Trae" ;;
+  msys*|cygwin*) TRAE_BASE="${APPDATA:-$HOME/AppData/Roaming}/Trae" ;;
+  *) TRAE_BASE="${XDG_CONFIG_HOME:-$HOME/.config}/Trae" ;;
+esac
 TRAE_WS="$TRAE_BASE/User/workspaceStorage"
 
-[ -d "$TRAE_WS" ] || { echo "Trae not installed or no workspaces; skip Step 3c"; }
+[ -d "$TRAE_BASE" ] || echo "Trae not installed; skip Step 3c"
 
 # 工作区数（每个 hash 目录 = 一个被打开过的项目）
 ls -d "$TRAE_WS"/*/ 2>/dev/null | wc -l
@@ -586,13 +702,12 @@ done | sort -u
 TRAE_GLOBAL="$TRAE_BASE/User/globalStorage/state.vscdb"
 
 if [ -f "$TRAE_GLOBAL" ]; then
-  TSQ='sqlite3 file:'"$TRAE_GLOBAL"'?mode=ro&immutable=1'
-  $TSQ ".tables"
-  $TSQ "SELECT name FROM sqlite_master WHERE type='table';"
+  readme_sqlite "$TRAE_GLOBAL" ".tables"
+  readme_sqlite "$TRAE_GLOBAL" "SELECT name FROM sqlite_master WHERE type='table';"
 
   # 常见结构：ItemTable(key TEXT, value BLOB) —— 类 VS Code KV
   # Trae 把 chat 存为 key='trae.chat.*' 或 'composer.*' 形式（版本不同前缀不同）
-  $TSQ "SELECT key, length(value) FROM ItemTable \
+  readme_sqlite "$TRAE_GLOBAL" "SELECT key, length(value) FROM ItemTable \
         WHERE key LIKE '%chat%' OR key LIKE '%conversation%' OR key LIKE '%composer%' \
         ORDER BY length(value) DESC LIMIT 30;" 2>/dev/null
 fi
@@ -601,7 +716,7 @@ fi
 for d in "$TRAE_WS"/*/; do
   db="$d/state.vscdb"
   [ -f "$db" ] || continue
-  ws_chat_keys=$(sqlite3 "file:$db?mode=ro&immutable=1" \
+  ws_chat_keys=$(readme_sqlite "$db" \
     "SELECT COUNT(*) FROM ItemTable WHERE key LIKE '%chat%' OR key LIKE '%composer%';" 2>/dev/null)
   echo "$(basename "$d") chat_keys=$ws_chat_keys"
 done
@@ -667,7 +782,7 @@ done
 
 ### 3c.5 Trae 数据缺失时的诚实声明
 
-- `~/Library/Application Support/Trae/` 不存在 → 完全跳过本节
+- `$TRAE_BASE` 不存在 → 完全跳过本节
 - 存在但工作区 chat key 解析失败 → 仅展示「打开过的项目数 + `.trae/` 配置」
 - token 数据永远缺失 → 明确写「本地未持有，需经云端 API 拉取，本 skill 不联网」
 
@@ -695,90 +810,98 @@ as `tempmediaStorage`.
 AG_BRAIN="$HOME/.gemini/antigravity/brain"
 AG_UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
-# Count Antigravity task/session directories; exclude temp/media helper dirs
-find "$AG_BRAIN" -mindepth 1 -maxdepth 1 -type d 2>/dev/null \
-  | grep -E "/$AG_UUID_RE$" | wc -l
-
-# Artifact type breakdown from metadata in task/session directories
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -name '*.metadata.json' -type f 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+\.metadata\.json$" \
-  | xargs -r jq -r '.artifactType // "unknown"' | sort | uniq -c | sort -rn
-
 # Activity by local day and month from metadata updatedAt
 python3 - "$AG_BRAIN" "$AG_UUID_RE" "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
-from collections import Counter
-from datetime import date, datetime
 import json
-from pathlib import Path
 import re
 import sys
+from collections import Counter
+from datetime import date, datetime
+from pathlib import Path
 
 brain, uuid_pattern, window_requested, start, end = sys.argv[1:]
 window = (date.fromisoformat(start), date.fromisoformat(end)) if window_requested == "1" else None
-days = Counter()
-months = Counter()
-for path in Path(brain).glob("*/*.metadata.json"):
-    if not re.fullmatch(uuid_pattern, path.parent.name) or path.parent.is_symlink() or path.is_symlink():
-        continue
-    try:
-        metadata = json.loads(path.read_text(encoding="utf-8"))
-        timestamp = metadata.get("updatedAt") if isinstance(metadata, dict) else None
-        if not isinstance(timestamp, str):
-            continue
-        stamp = datetime.fromisoformat(timestamp[:-1] + "+00:00" if timestamp.endswith("Z") else timestamp)
-        if stamp.tzinfo is None:
-            continue
-        local_day = stamp.astimezone().date()
-    except (OSError, OverflowError, ValueError):
-        continue
-    if window is not None and not window[0] <= local_day < window[1]:
-        continue
-    days[local_day.isoformat()] += 1
-    months[local_day.isoformat()[:7]] += 1
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="backslashreplace", newline="\n")
+days: Counter[str] = Counter()
+months: Counter[str] = Counter()
+types: Counter[str] = Counter()
+summaries: list[str] = []
+headings: list[str] = []
+tasks = files = lines = chars = checkboxes = 0
+markdown = re.compile(r"(?:task|implementation_plan|walkthrough)\.md(?:\.resolved(?:\.[0-9]+)?)?")
 
-for label, buckets in (("By day", days), ("By month", months)):
+def in_window(day):
+    return window is None or (day is not None and window[0] <= day < window[1])
+
+def updated_day(stamp):
+    if not isinstance(stamp, str):
+        return None
+    # Normalize fractional seconds for Python 3.9.
+    stamp = re.sub(r"(\.)([0-9]+)(?=Z|[+-])", lambda m: "." + m[2][:6].ljust(6, "0"), stamp)
+    try:
+        value = datetime.fromisoformat(stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp)
+        return value.astimezone().date() if value.tzinfo else None
+    except (OSError, OverflowError, ValueError):
+        return None
+
+# Iterate paths directly so whitespace and quotes in names are preserved.
+for task in Path(brain).glob("*"):
+    if not re.fullmatch(uuid_pattern, task.name) or task.is_symlink() or not task.is_dir():
+        continue
+    active = window is None
+    for path in task.glob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            if path.name.endswith(".metadata.json"):
+                metadata = json.loads(path.read_text(encoding="utf-8-sig"))
+                if not isinstance(metadata, dict):
+                    continue
+                day = updated_day(metadata.get("updatedAt"))
+                if not in_window(day):
+                    continue
+                if day is not None:
+                    days[day.isoformat()] += 1
+                    months[day.isoformat()[:7]] += 1
+                kind = metadata.get("artifactType")
+                types[kind if isinstance(kind, str) else "unknown"] += 1
+                summary = metadata.get("summary")
+                if isinstance(summary, str) and len(summaries) < 200:
+                    summaries.extend(summary.splitlines()[:200 - len(summaries)])
+            elif markdown.fullmatch(path.name):
+                if window and not in_window(datetime.fromtimestamp(path.stat().st_mtime).date()):
+                    continue
+                text = path.read_text(encoding="utf-8")
+                files += 1
+                lines += text.count("\n")
+                chars += len(text)
+                for line in text.splitlines():
+                    if len(headings) < 200 and re.match(r"^#{1,3} ", line):
+                        headings.append(line)
+                    if re.match(r"^- \[[ xX/-]\]", line):
+                        checkboxes += 1
+            else:
+                continue
+            active = True
+        except (OSError, OverflowError, RecursionError, ValueError):
+            continue
+    tasks += int(active)
+
+for label, buckets in (("By day", days), ("By month", months), ("By type", types)):
     print(label)
     for key, count in sorted(buckets.items()):
         print(count, key)
+print(f"antigravity_tasks={tasks}")
+print(f"antigravity_checkboxes={checkboxes}")
+print(f"antigravity_text_files={files}")
+print(f"antigravity_text_lines={lines}")
+print(f"antigravity_text_chars={chars}")
+print(f"antigravity_estimated_token_equivalent={int(chars / 4 + 0.5)}")
+# Topic samples only. Never quote these in the report.
+for line in summaries + headings:
+    print(line)
 PY
-
-# Summaries for topic extraction; do not quote full text in the README
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -name '*.metadata.json' -type f 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+\.metadata\.json$" \
-  | xargs -r jq -r '.summary // empty' | head -200
-
-# Markdown headings for topic extraction
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -type f \
-  \( -name 'task.md' -o -name 'implementation_plan.md' -o -name 'walkthrough.md' \
-     -o -name 'task.md.resolved*' -o -name 'implementation_plan.md.resolved*' \
-     -o -name 'walkthrough.md.resolved*' \) 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+$" \
-  | xargs -r grep -hE '^#{1,3} ' | head -200
-
-# Checkbox volume, useful for task/planning depth
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -type f \
-  \( -name 'task.md' -o -name 'implementation_plan.md' -o -name 'walkthrough.md' \
-     -o -name 'task.md.resolved*' -o -name 'implementation_plan.md.resolved*' \
-     -o -name 'walkthrough.md.resolved*' \) 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+$" \
-  | xargs -r grep -hE '^- \[[ xX/-]\]' | wc -l
-
-# Antigravity text artifact scale. This is NOT billing usage and MUST NOT be
-# merged into Claude/Codex token totals.
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -type f \
-  \( -name 'task.md' -o -name 'implementation_plan.md' -o -name 'walkthrough.md' \
-     -o -name 'task.md.resolved*' -o -name 'implementation_plan.md.resolved*' \
-     -o -name 'walkthrough.md.resolved*' \) 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+$" \
-  | xargs -r wc -l -m \
-  | awk '
-      $NF != "total" { files++; lines += $1; chars += $2 }
-      END {
-        printf "antigravity_text_files=%d\n", files + 0
-        printf "antigravity_text_lines=%d\n", lines + 0
-        printf "antigravity_text_chars=%d\n", chars + 0
-        printf "antigravity_estimated_token_equivalent=%d\n", int(chars / 4 + 0.5)
-      }'
 ```
 
 Compute:
@@ -818,11 +941,14 @@ KV 表，加 `User/globalStorage/state.vscdb` 全局聚合库）。**chat / comp
 ### 3e.1 工作区数量与项目分布
 
 ```bash
-# macOS 路径（Linux: ~/.config/Cursor/User/，Windows: %APPDATA%\Cursor\User\）
-CURSOR_BASE="$HOME/Library/Application Support/Cursor"
+case "$OSTYPE" in
+  darwin*) CURSOR_BASE="$HOME/Library/Application Support/Cursor" ;;
+  msys*|cygwin*) CURSOR_BASE="${APPDATA:-$HOME/AppData/Roaming}/Cursor" ;;
+  *) CURSOR_BASE="${XDG_CONFIG_HOME:-$HOME/.config}/Cursor" ;;
+esac
 CURSOR_WS="$CURSOR_BASE/User/workspaceStorage"
 
-[ -d "$CURSOR_WS" ] || { echo "Cursor not installed or no workspaces; skip Step 3e"; }
+[ -d "$CURSOR_BASE" ] || echo "Cursor not installed; skip Step 3e"
 
 # 工作区数（每个 hash 目录 = 一个被打开过的项目）
 ls -d "$CURSOR_WS"/*/ 2>/dev/null | wc -l
@@ -850,49 +976,136 @@ composer 标题、subtitle、创建/更新时间、workspaceIdentifier、tracked
 CURSOR_GLOBAL="$CURSOR_BASE/User/globalStorage/state.vscdb"
 
 if [ -f "$CURSOR_GLOBAL" ]; then
-  sqlite3 "file:$CURSOR_GLOBAL?mode=ro&immutable=1" ".tables"
+  readme_sqlite "$CURSOR_GLOBAL" ".tables"
 
   # Composer / chat 类 key 排行（按 value 大小，大的通常是真实对话数据）
-  sqlite3 "file:$CURSOR_GLOBAL?mode=ro&immutable=1" \
+  readme_sqlite "$CURSOR_GLOBAL" \
        "SELECT key, length(value) FROM ItemTable \
         WHERE key LIKE 'composer.%' OR key LIKE 'aiService.%' \
            OR key LIKE '%aichat%' OR key LIKE '%aiCodeBlockDiff%' \
         ORDER BY length(value) DESC LIMIT 30;" 2>/dev/null
 
-  # Cursor 新版常见：composer.composerHeaders -> {"allComposers":[...]}。
-  sqlite3 "file:$CURSOR_GLOBAL?mode=ro&immutable=1" \
-    "SELECT value FROM ItemTable WHERE key = 'composer.composerHeaders';" 2>/dev/null \
-    | jq '.allComposers | length' 2>/dev/null
+  # 以下 Python 脚本的首行是会话总数，之后最多 300 行 TSV 元数据，不输出对话正文。
+  python3 - "$CURSOR_GLOBAL" "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
+import json
+import re
+import sqlite3
+import sys
+from contextlib import closing
+from datetime import date, datetime
+from pathlib import Path
 
-  # 只抽元数据，不输出完整对话正文：name / subtitle / date / workspace /
-  # changed lines / tracked repos. Use this as cursor_corpus and project signal.
-  sqlite3 "file:$CURSOR_GLOBAL?mode=ro&immutable=1" \
-    "SELECT value FROM ItemTable WHERE key = 'composer.composerHeaders';" 2>/dev/null \
-    | jq -r '
-        (.allComposers // [])[]
-        | [
-            (.name // ""),
-            (.subtitle // ""),
-            ((.createdAt // .lastUpdatedAt // 0) / 1000 | strftime("%Y-%m-%d")),
-            (.workspaceIdentifier.uri.fsPath // .workspaceIdentifier.uri.path // ""),
-            (.totalLinesAdded // 0),
-            (.totalLinesRemoved // 0),
-            ((.trackedGitRepos // []) | map(.repoPath // empty) | join(","))
-          ] | @tsv
-      ' 2>/dev/null | head -300
+database, requested, start, end = sys.argv[1:]
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="backslashreplace", newline="\n")
+window = (date.fromisoformat(start), date.fromisoformat(end)) if requested == "1" else None
 
-  # Cursor plans/spec-like work, often stored as object keys. Use keys as topic
-  # signals only; do not treat them as exact session counts unless schema is clear.
-  sqlite3 "file:$CURSOR_GLOBAL?mode=ro&immutable=1" \
-    "SELECT value FROM ItemTable WHERE key = 'composer.planRegistry';" 2>/dev/null \
-    | jq -r 'if type=="object" then keys[] else empty end' 2>/dev/null | head -200
+# Python 3.9 needs 3 or 6 fractional digits and an offset with a colon.
+ISO_TIME = re.compile(
+    r"(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2})(?::(\d{2})(?:[.,](\d+))?)?"
+    r"([Zz]|[+-]\d{2}(?::?[0-5]\d)?)"
+)
+
+def local_day(value):
+    try:
+        if isinstance(value, str) and value.isdecimal():
+            value = int(value)
+        if type(value) in (int, float):
+            # Modern Unix timestamps have ten digits in seconds, thirteen in ms.
+            if 1e12 <= value < 1e13:
+                value /= 1000
+            if 1e9 <= value < 1e10:
+                return datetime.fromtimestamp(value).date()
+        elif isinstance(value, str):
+            match = ISO_TIME.fullmatch(value)
+            if match:
+                stamp, seconds, fraction, offset = match.groups()
+                stamp += ":" + (seconds or "00")
+                if fraction:
+                    stamp += "." + fraction[:6].ljust(6, "0")
+                if offset in ("Z", "z"):
+                    offset = "+00:00"
+                elif ":" not in offset:
+                    offset = offset[:3] + ":" + (offset[3:] or "00")
+                return datetime.fromisoformat(stamp + offset).astimezone().date()
+    except (ValueError, OSError, OverflowError):
+        pass
+    return None
+
+# Escape line separators, tabs, backslashes and control characters.
+ESCAPES = str.maketrans({c: ascii(c)[1:-1] for c in "\\\t\r\n\v\f\x00\x1b\x1c\x1d\x1e\x85\u2028\u2029"})
+
+def text(value):
+    return value if isinstance(value, str) else ""
+
+def tsv(value):
+    return str(value).translate(ESCAPES)
+
+def line_count(value):
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return value if type(value) is int and value >= 0 else 0
+
+try:
+    path = Path(database).resolve(strict=True)
+    for suffix in ("-wal", "-journal"):
+        sidecar = Path(str(path) + suffix)
+        if sidecar.exists() and sidecar.stat().st_size:
+            sys.exit("Cursor composer headers unavailable")
+    uri = path.as_uri()
+    with closing(sqlite3.connect(uri + "?mode=ro&immutable=1", uri=True)) as db:
+        row = db.execute("SELECT value FROM ItemTable WHERE key = 'composer.composerHeaders'").fetchone()
+    if not row or not isinstance(row[0], (str, bytes)):
+        sys.exit("Cursor composer headers unavailable")
+    payload = row[0]
+    headers = json.loads(payload.removeprefix("\ufeff") if isinstance(payload, str) else payload)
+except (sqlite3.Error, OSError, RuntimeError, TypeError, ValueError):
+    headers = None
+if not isinstance(headers, dict) or not isinstance(headers.get("allComposers"), list):
+    sys.exit("Cursor composer headers unavailable")
+
+total = 0
+sample: list[str] = []
+for item in headers["allComposers"]:
+    if not isinstance(item, dict):
+        continue
+    day = local_day(item.get("createdAt")) or local_day(item.get("lastUpdatedAt"))
+    if window and (day is None or not window[0] <= day < window[1]):
+        continue
+    total += 1
+    if len(sample) >= 300:
+        continue
+    workspace = item.get("workspaceIdentifier")
+    location = workspace.get("uri") if isinstance(workspace, dict) else None
+    location = location if isinstance(location, dict) else {}
+    repos = item.get("trackedGitRepos")
+    if not isinstance(repos, list):
+        repos = []
+    paths = [r["repoPath"] for r in repos
+             if isinstance(r, dict) and isinstance(r.get("repoPath"), str) and r["repoPath"]]
+    fields = (text(item.get("name")), text(item.get("subtitle")), day.isoformat() if day else "unknown",
+              text(location.get("fsPath")) or text(location.get("path")), line_count(item.get("totalLinesAdded")),
+              line_count(item.get("totalLinesRemoved")), ",".join(paths))
+    sample.append("\t".join(map(tsv, fields)))
+
+print(total)
+for line in sample:
+    print(line)
+PY
+
+  # Undated plan keys are only useful for all-time topics.
+  if [ "${WINDOW_REQUESTED:-0}" = 0 ]; then
+    readme_sqlite "$CURSOR_GLOBAL" \
+      "SELECT value FROM ItemTable WHERE key = 'composer.planRegistry';" 2>/dev/null \
+      | jq -r 'if type=="object" then keys[] else empty end' 2>/dev/null | head -200
+  fi
 fi
 
 # 工作区级 chat / composer
 for d in "$CURSOR_WS"/*/; do
   db="$d/state.vscdb"
   [ -f "$db" ] || continue
-  ws_chat_keys=$(sqlite3 "file:$db?mode=ro&immutable=1" \
+  ws_chat_keys=$(readme_sqlite "$db" \
     "SELECT COUNT(*) FROM ItemTable WHERE key LIKE 'composer.%' OR key LIKE '%aichat%' OR key LIKE 'aiService.%';" 2>/dev/null)
   echo "$(basename "$d") cursor_chat_keys=$ws_chat_keys"
 done
@@ -903,16 +1116,17 @@ done
 | 字段 | 含义 | 备注 |
 | --- | --- | --- |
 | `cursor_workspaces` | 打开过的项目数 | `ls workspaceStorage/*/` 计数 |
-| `cursor_composer_count` | composer 会话估算 | 优先 `composer.composerHeaders.allComposers | length`；降级用 composer-related key 数 |
+| `cursor_composer_count` | composer 会话估算 | 取上方脚本首行；仅全量模式可降级用 composer-related key 数 |
 | `cursor_chat_session_count` | 估算的 chat session 数 | 按 `aichat`/`aiService` key 数估算 |
 | `cursor_active_projects` | 有 chat / composer 的项目数 | `ws_chat_keys > 0` 的工作区数 |
 | `cursor_corpus` | composer / chat 标题片段 | 从 `name` / `subtitle` / plan key 采样，用于关键词，不入报告原文 |
 | `cursor_projects_from_headers` | Cursor 项目路径 | 从 `workspaceIdentifier.uri.fsPath` / `trackedGitRepos[].repoPath` 提取，最终输出仍按匿名规则处理 |
-| `cursor_lines_changed_hint` | Cursor 辅助改动规模 | `Σ totalLinesAdded/Removed`，仅作为 Cursor 本地元数据参考，不与 git numstat 混为同一口径 |
+| `cursor_lines_changed_hint` | Cursor 辅助改动规模 | `Σ totalLinesAdded/Removed`，仅基于采样的前 300 条记录，不与 git numstat 混为同一口径 |
 
-时间窗口模式下，Cursor composer headers 有 `createdAt` / `lastUpdatedAt`（通常为
-毫秒 epoch）时，按这些字段过滤到 `[REPORT_START, REPORT_END_EXCL)`；workspace
-mtime 只能作为弱信号。无法解析时间时，只作为「检测到 Cursor 配置 / all-time
+优先使用 `createdAt`，缺失或无效时改用 `lastUpdatedAt`。全量模式下，日期未知的
+记录标为 `unknown`。窗口模式按本地日期 `[REPORT_START, REPORT_END_EXCL)`
+先过滤，再计数并按原顺序采样。workspace mtime 只能作为弱信号。
+无法解析时间时，只作为「检测到 Cursor 配置 / all-time
 context」展示，不参与月度 sessions、active projects 或关键词。
 
 **强烈降级提示**：跟 Trae 一样，Cursor 内部 key 没有官方稳定文档。如果
@@ -956,8 +1170,8 @@ Step 2.4b 的 YAML frontmatter 解析逻辑**。把它们合并进 6.2 的「AI 
 
 ### 3e.5 Cursor 数据缺失时的诚实声明
 
-- `~/Library/Application Support/Cursor/` 不存在 → 完全跳过 Step 3e
-- 存在但 `composer.composerHeaders` 缺失 → 降级用 composer/chat key 计数与 workspace folder
+- `$CURSOR_BASE` 不存在 → 完全跳过 Step 3e
+- 存在但 `composer.composerHeaders` 缺失 → 仅全量模式可降级用 composer/chat key 计数与 workspace folder
 - 存在但工作区 chat key 解析失败 → 仅展示「打开过的工作区数 + `.cursor/` 配置」
 - token 数据本地不可信 → 明确写「权威 token 在云端 dashboard，本 skill 不联网；
   本地估算仅作参考」
@@ -978,8 +1192,8 @@ If authenticated:
 # metrics.
 read -r GH_FROM GH_TO < <(
   python3 - "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PYTHON'
-from datetime import datetime, timedelta, timezone
 import sys
+from datetime import datetime, timedelta, timezone
 
 if sys.argv[1] == "1":
     # Interpret each midnight in local time; its UTC offset can change mid-window.
@@ -989,6 +1203,8 @@ if sys.argv[1] == "1":
 else:
     end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     start = end - timedelta(days=365)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(newline="\n")
 print(*(value.isoformat().replace("+00:00", "Z") for value in (start, end)))
 PYTHON
 )
@@ -1077,11 +1293,11 @@ me=${me%"${me##*[![:space:]]}"}
 if [ "${WINDOW_REQUESTED:-0}" = "1" ]; then
   GIT_SINCE="$REPORT_START 00:00:00"
   GIT_BEFORE=$(python3 - "$REPORT_END_EXCL" <<'PYEND'
-from datetime import datetime, timedelta
 import sys
+from datetime import datetime, timedelta
 
 end = datetime.fromisoformat(sys.argv[1])
-print((end - timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S"))
+print((end - timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S"), end="")
 PYEND
   )
 else
@@ -1748,7 +1964,7 @@ print(f"SVG XML OK: {path}")
 PY
 
 if command -v rsvg-convert >/dev/null 2>&1; then
-  rsvg-convert -h 1920 "$POSTER_PATH" >/tmp/readme-skill-poster-smoke.png
+  rsvg-convert -h 1920 "$POSTER_PATH" >/dev/null
 fi
 ```
 
@@ -1909,15 +2125,15 @@ XML 结构，除非样板结构无法表达当前数据。
 | `~/.kiro/` 不存在 | 完全跳过 Step 3b，不在一览里出现 Kiro 字段 |
 | `~/.kiro/` 存在但 `~/.local/share/kiro-cli/data.sqlite3` 不存在 | 只统计 Steering / Agents / Skills 配置数，session/token 标 `—` 并在报告里说明「Kiro CLI 数据未生成」 |
 | Kiro SQLite schema 找不到 token 列 | 仅按 session 计数，在表里写「token 字段未持久化」 |
-| `~/Library/Application Support/Trae/` 不存在 | 完全跳过 Step 3c |
+| `$TRAE_BASE` 不存在 | 完全跳过 Step 3c |
 | Trae `state.vscdb` 的 chat key 解析失败 | 仅展示「打开过的工作区数 + `.trae/` 配置数」，不编 session/message 数字 |
 | Trae token 数据（永远缺失，云端 only） | 报告里明写「Trae token 在云端，本 skill 不联网」；除非用户手动提供 tokscale 导出 |
 | `~/.gemini/antigravity/brain` 不存在 | 跳过 Step 3d；总览和项目表不显示 Antigravity 列或显示 0 |
 | Antigravity metadata 缺失 | 用 markdown 文件名、标题和文件 mtime 降级；count-based metrics 保留，date-based metrics 跳过无效记录 |
 | Antigravity 只有截图/二进制 | 只计 brain 目录为 task/session，不读取图片，不做 OCR，不编 topic |
 | Antigravity token 不可得 | token 表显示 `—` 或省略 Antigravity token；不要估算 |
-| `~/Library/Application Support/Cursor/` 不存在 | 完全跳过 Step 3e |
-| Cursor `composer.composerHeaders` 缺失 | 降级用 composer/chat key 计数、workspace folder 和 `.cursor/` 配置；不编 session/composer 数字 |
+| `$CURSOR_BASE` 不存在 | 完全跳过 Step 3e |
+| Cursor `composer.composerHeaders` 缺失 | 仅全量模式可降级用 composer/chat key 计数、workspace folder 和 `.cursor/` 配置；不编 session/composer 数字 |
 | Cursor `state.vscdb` 的 composer/chat key 解析失败 | 仅展示「打开过的工作区数 + `.cursor/` 配置数」，不编 session/composer 数字 |
 | Cursor token 数据（云端权威，本地仅参考） | 报告里明写「Cursor token 权威在云端 dashboard，本地只能给参考估算」；不参与 Token 经济学排行 |
 | `gh` 未安装 / 未认证 | 跳过 GitHub 章节，profile 仍可生成 |

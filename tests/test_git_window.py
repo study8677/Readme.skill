@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -18,9 +19,10 @@ class GitWindowTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.gitconfig = self.directory / "gitconfig"
-        self.gitconfig.write_text("[user]\n name = Synthetic User\n email = synthetic@example.invalid\n")
+        self.gitconfig.write_text("[user]\n name = Synthetic User\n email = synthetic@example.invalid\n", encoding="utf-8")
         self.env = {
             "PATH": os.environ["PATH"],
+            "PYTHON": sys.executable,
             "HOME": str(self.directory),
             "XDG_CONFIG_HOME": str(self.directory),
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -29,16 +31,17 @@ class GitWindowTests(unittest.TestCase):
         }
         self.repo = self.directory / "synthetic repo"
         self.git("init", "--quiet", str(self.repo))
-        section = (ROOT / "skills/readme-skill/SKILL.md").read_text().split(
+        section = (ROOT / "skills/readme-skill/SKILL.md").read_text(encoding="utf-8").split(
             "## Step 5 —", 1
         )[1].split("## Step 6", 1)[0]
-        self.snippet = re.search(r"```bash\n(.*?)\n```", section, re.S).group(1)
+        snippet, = re.findall(r"```bash\n(.*?)\n```", section, re.DOTALL)
+        self.template = 'python3() { "$PYTHON" "$@"; }\n' + snippet
         # Supply one synthetic candidate directly; never run discovery or read user logs.
-        self.snippet = self.snippet.replace("<candidate-paths>", shlex.quote(str(self.repo)))
+        self.snippet = self.template.replace("<candidate-paths>", shlex.quote(str(self.repo)))
 
     def git(self, *args, **env):
         return subprocess.run(
-            ["git", *args], env=dict(self.env, **env), capture_output=True, text=True, check=True
+            ["git", *args], env=dict(self.env, **env), capture_output=True, encoding="utf-8", check=True
         ).stdout.strip()
 
     def commit(self, stamp, author=None, committer_stamp=None):
@@ -53,12 +56,12 @@ class GitWindowTests(unittest.TestCase):
         if start is not None:
             env.update(WINDOW_REQUESTED="1", REPORT_START=start, REPORT_END_EXCL=end)
         return subprocess.run(
-            ["bash", "-e", "-c", self.snippet], env=env, capture_output=True, text=True, check=True
+            ["bash", "-e", "-c", self.snippet], env=env, capture_output=True, encoding="utf-8", check=True
         ).stdout
 
     def query(self, start=None, end=None):
         stdout = self.run_snippet(start, end)
-        return set(re.findall(r"^COMMIT\|([0-9a-f]+)\|", stdout, re.M))
+        return set(re.findall(r"^COMMIT\|([0-9a-f]+)\|", stdout, re.MULTILINE))
 
     def test_exact_boundaries_and_adjacent_windows(self):
         for tz, offset in (("UTC", "+0000"), ("Asia/Shanghai", "+0800"),
@@ -87,7 +90,7 @@ class GitWindowTests(unittest.TestCase):
                                      committer_stamp="2025-02-04 12:00:00 +0000")
         reverse_order = self.commit("2025-02-08 12:00:00 +0000",
                                     committer_stamp="2025-01-31 23:59:59 +0000")
-        expected = (
+        expected: tuple[tuple[str, str, dict[str, str]], ...] = (
             ("2024-12-01", "2025-01-01", {}),
             ("2025-01-01", "2025-02-01", {
                 december_author: "2025-01-03T12:00:00+00:00",
@@ -102,7 +105,7 @@ class GitWindowTests(unittest.TestCase):
                 result = self.run_snippet(start, end)
                 actual = {
                     commit: stamp.replace("Z", "+00:00")
-                    for commit, stamp in re.findall(r"^COMMIT\|([0-9a-f]+)\|([^\n]+)$", result, re.M)
+                    for commit, stamp in re.findall(r"^COMMIT\|([0-9a-f]+)\|([^\n]+)$", result, re.MULTILINE)
                 }
                 self.assertEqual(actual, rows)
 
@@ -117,7 +120,7 @@ class GitWindowTests(unittest.TestCase):
 
     def test_older_dated_descendant_does_not_hide_window_commits(self):
         if subprocess.run(["git", "-C", str(self.repo), "log", "--since-as-filter=now", "--all"],
-                          env=self.env, capture_output=True).returncode:
+                          env=self.env, capture_output=True, check=False).returncode:
             self.skipTest("git log --since-as-filter needs Git 2.37+")
         first = self.commit("2025-03-02 12:00:00 +0000")
         self.commit("2025-02-05 12:00:00 +0000")
@@ -156,14 +159,10 @@ class GitWindowTests(unittest.TestCase):
         wt_commit = self.git("-C", str(worktree), "rev-parse", "HEAD")
 
         candidates = " ".join(shlex.quote(str(p)) for p in (self.repo, subdir, worktree))
-        section = (ROOT / "skills/readme-skill/SKILL.md").read_text().split(
-            "## Step 5 —", 1
-        )[1].split("## Step 6", 1)[0]
-        snippet = re.search(r"```bash\n(.*?)\n```", section, re.S).group(1)
-        snippet = snippet.replace("<candidate-paths>", candidates)
+        snippet = self.template.replace("<candidate-paths>", candidates)
 
         result = subprocess.run(
-            ["bash", "-e", "-c", snippet], env=dict(self.env), capture_output=True, text=True, check=True
+            ["bash", "-e", "-c", snippet], env=dict(self.env), capture_output=True, encoding="utf-8", check=True
         )
         found = re.findall(r"COMMIT\|([0-9a-f]+)\|", result.stdout)
         self.assertEqual(found.count(main_only_commit), 1)
@@ -173,7 +172,7 @@ class GitWindowTests(unittest.TestCase):
         now = datetime.now(timezone.utc)
 
         def add(directory, name, lines, age):
-            (directory / name).write_text("line\n" * lines)
+            (directory / name).write_text("line\n" * lines, encoding="utf-8")
             self.git("-C", str(directory), "add", name)
             stamp = (now - timedelta(days=age)).isoformat()
             self.git("-C", str(directory), "commit", "--quiet", "-m", name,
@@ -184,7 +183,7 @@ class GitWindowTests(unittest.TestCase):
         self.git("-C", str(self.repo), "worktree", "add", "--quiet", "-b", "wt-branch", str(worktree))
         add(self.repo, "main.txt", 1, 2)
         add(worktree, "branch.txt", 2, 1)
-        (worktree / "shared.txt").write_text("line\n" * 2)
+        (worktree / "shared.txt").write_text("line\n" * 2, encoding="utf-8")
         add(worktree, "shared.txt", 2, 0)
         # An unrelated clone holds the same hashes and must still be counted.
         clone = self.directory / "clone"
@@ -192,32 +191,32 @@ class GitWindowTests(unittest.TestCase):
 
         def totals(*paths):
             candidates = " ".join(shlex.quote(str(p)) for p in paths)
-            snippet = self.snippet.replace(shlex.quote(str(self.repo)), candidates, 1)
+            snippet = self.template.replace("<candidate-paths>", candidates)
             out = subprocess.run(["bash", "-e", "-c", snippet], env=self.env,
-                                 capture_output=True, text=True, check=True).stdout
-            rows = re.findall(r"^(\d+)\t(\d+)\t", out, re.M)
-            return (len(re.findall(r"^COMMIT\|", out, re.M)),
+                                 capture_output=True, encoding="utf-8", check=True).stdout
+            rows = re.findall(r"^(\d+)\t(\d+)\t", out, re.MULTILINE)
+            return (len(re.findall(r"^COMMIT\|", out, re.MULTILINE)),
                     sum(int(a) for a, _ in rows), sum(int(d) for _, d in rows))
 
         self.assertEqual(totals(self.repo, worktree), (4, 6, 1))
         self.assertEqual(totals(self.repo, worktree, clone), (6, 10, 1))
 
     def test_author_filter_matches_configured_email_literally(self):
-        self.gitconfig.write_text("[user]\n name = Dev One\n email = dev.one@example.invalid\n")
+        self.gitconfig.write_text("[user]\n name = Dev One\n email = dev.one@example.invalid\n", encoding="utf-8")
         self.commit("2025-05-31 23:59:59 +0000")
         in_window_match = self.commit("2025-06-10 12:00:00 +0000")
         self.commit("2025-06-11 12:00:00 +0000", author="Dev X <devXone@example.invalid>")
         self.commit("2025-06-12 12:00:00 +0000", author="Other <sub.dev.one@example.invalid>")
         self.assertEqual(self.query("2025-06-01", "2025-07-01"), {in_window_match})
 
-        self.gitconfig.write_text("[user]\n name = Dev Plus\n email = dev+one@example.invalid\n")
+        self.gitconfig.write_text("[user]\n name = Dev Plus\n email = dev+one@example.invalid\n", encoding="utf-8")
         plus_match = self.commit("2025-06-15 12:00:00 +0000")
         self.commit("2025-06-16 12:00:00 +0000", author="Plain <devone@example.invalid>")
         self.assertEqual(self.query("2025-06-01", "2025-07-01"), {plus_match})
 
     def test_valid_email_without_matching_commits_reports_zero_activity(self):
         self.commit("2025-06-10 12:00:00 +0000")
-        self.gitconfig.write_text("[user]\n email = absent@example.invalid\n")
+        self.gitconfig.write_text("[user]\n email = absent@example.invalid\n", encoding="utf-8")
         output = self.run_snippet("2025-06-01", "2025-07-01")
         self.assertNotIn("ATTRIBUTION_UNAVAILABLE|", output)
         self.assertNotIn("COMMIT|", output)
@@ -236,10 +235,10 @@ class GitWindowTests(unittest.TestCase):
         )
         for label, cfg in cases:
             with self.subTest(config=label):
-                self.gitconfig.write_text(cfg)
+                self.gitconfig.write_text(cfg, encoding="utf-8")
                 output = self.run_snippet("2025-06-01", "2025-07-01")
                 self.assertIn("ATTRIBUTION_UNAVAILABLE|", output)
-                self.assertEqual(re.findall(r"^COMMIT\|", output, re.M), [])
+                self.assertEqual(re.findall(r"^COMMIT\|", output, re.MULTILINE), [])
 
 
 if __name__ == "__main__":

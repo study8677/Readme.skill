@@ -3,27 +3,30 @@
 import os
 import re
 import subprocess
+import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
 class GitHubWindowTests(unittest.TestCase):
+    snippet: str
+
     @classmethod
     def setUpClass(cls):
         skill = Path(__file__).resolve().parents[1] / "skills/readme-skill/SKILL.md"
-        step = skill.read_text().split("## Step 4 —", 1)[1].split("## Step 5 —", 1)[0]
+        step = skill.read_text(encoding="utf-8").split("## Step 4 —", 1)[1].split("## Step 5 —", 1)[0]
         cls.snippet, = (
-            block for block in re.findall(r"```bash\n(.*?)\n```", step, re.S)
+            block for block in re.findall(r"```bash\n(.*?)\n```", step, re.DOTALL)
             if "contributionsCollection(" in block
         )
 
     def query_bounds(self, tz, **window):
         # Capture the real GraphQL argument vector, not a copy of the date calculation.
         result = subprocess.run(
-            ["bash", "-eu", "-c", "gh() { printf '%s\\0' \"$@\"; }\n" + self.snippet],
-            env={"PATH": os.environ["PATH"], "TZ": tz, **window},
-            check=True, capture_output=True, text=True,
+            ["bash", "-eu", "-c", 'python3() { "$PYTHON" "$@"; }\n' + "gh() { printf '%s\\0' \"$@\"; }\n" + self.snippet],
+            env={"PATH": os.environ["PATH"], "PYTHON": sys.executable, "TZ": tz, **window},
+            check=True, capture_output=True, encoding="utf-8",
         )
         args = result.stdout.split("\0")[:-1]
         self.assertEqual(args[:2], ["api", "graphql"])

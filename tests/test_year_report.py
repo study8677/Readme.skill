@@ -1,5 +1,6 @@
 """Regression checks with synthetic counts and temporary SQLite fixtures only."""
 
+import importlib
 import io
 import json
 import os
@@ -18,8 +19,9 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "examples/yearly"
-sys.path.insert(0, str(ROOT / "skills/readme-skill/scripts"))
-import year_report as report  # noqa: E402
+SCRIPTS = ROOT / "skills/readme-skill/scripts"
+with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+    report = importlib.import_module("year_report")
 
 
 def counts(days=1, sessions=2, commits=None):
@@ -28,6 +30,13 @@ def counts(days=1, sessions=2, commits=None):
 
 def monthly(months, through="2024-02-29"):
     return json.dumps({"through": through, "months": months})
+
+
+def read_desc(svg_text):
+    desc = ElementTree.fromstring(svg_text).findtext("{http://www.w3.org/2000/svg}desc")
+    if not desc:
+        raise AssertionError("Expected a nonempty SVG description")
+    return desc
 
 
 class YearReportTests(unittest.TestCase):
@@ -52,15 +61,14 @@ class YearReportTests(unittest.TestCase):
         return path
 
     def test_demo_runs_without_database_or_network_and_matches_published_outputs(self):
-        with (
-            patch("sqlite3.connect", side_effect=AssertionError),
-            patch("socket.socket", side_effect=AssertionError),
-        ):
+        with patch("sqlite3.connect", side_effect=AssertionError), patch("socket.socket", side_effect=AssertionError):
             self.run_cli("--demo")
         self.assertEqual(len(list(self.out.iterdir())), 4)
         for path in self.out.iterdir():
             with self.subTest(file=path.name):
-                self.assertEqual(path.read_bytes(), (SAMPLES / path.name).read_bytes())
+                # Normalize only the checked-out fixture when Git uses CRLF.
+                expected = (SAMPLES / path.name).read_text(encoding="utf-8")
+                self.assertEqual(path.read_bytes(), expected.encode())
                 text = path.read_text(encoding="utf-8")
                 self.assertIn("模拟数据" if "_zh" in path.name else "synthetic demo", text.lower())
                 for value in ("192", "546", "352", "2026-12-12"):
@@ -112,6 +120,7 @@ class YearReportTests(unittest.TestCase):
     def test_calendar_and_counter_validation(self):
         report.parse(monthly({"02": counts(29, 29)}))
         for raw in (
+            monthly({"02": counts(28, 28)}, "2025-02-29"),
             monthly({"02": counts(29, 29)}, "2025-02-28"),
             monthly({"02": counts(2, 2)}, "2024-02-01"),
             monthly({"03": counts()}),
@@ -130,14 +139,56 @@ class YearReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.parse(monthly({"02": counts()}), today=date(2024, 2, 28))
 
+    def test_boolean_nonfinite_and_out_of_range_counts(self):
+        for field in report.FIELDS:
+            for value in (True, False, 1000000):
+                row = counts(1, 1, 1)
+                row[field] = value
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "integers"):
+                    report.parse(monthly({"01": row}))
+        for token in ("NaN", "Infinity", "-Infinity"):
+            raw = monthly({"01": counts(commits=None)}).replace("null", token)
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, "non-finite"):
+                report.parse(raw)
+
+    def test_all_zero_month_is_recorded_without_peak_or_rate(self):
+        through, rows = report.parse(monthly({"01": counts(0, 0, 0)}, "2024-01-31"))
+        md = report.markdown(through, rows, False, False)
+        self.assertIn("| Active days | 0 | 1/1 |", md)
+        self.assertIn("| 2024-01 | 0 | 0 | 0 |", md)
+        self.assertNotIn("highest recorded", md)
+        self.assertNotIn("averaged", md)
+        svg = ElementTree.fromstring(report.poster(through, rows, False, False))
+        self.assertIn("0 recorded active days across 1 month. New sessions: 0. Local commits: 0.",
+                      svg.findtext("{*}desc") or "")
+        self.assertFalse(any(rect.get("width") == "60" and rect.get("fill") != "#293248"
+                             for rect in svg.findall(".//{*}rect")))
+
+    def test_max_counts_and_leap_day_render_in_both_formats(self):
+        through, rows = report.parse(monthly({"02": counts(29, 999999, 999999)}))
+        self.assertEqual(through, date(2024, 2, 29))
+        self.assertIn("| 2024-02 | 29 | 999,999 | 999,999 |", report.markdown(through, rows, False, False))
+        svg = ElementTree.fromstring(report.poster(through, rows, False, False))
+        self.assertEqual(sum(node.text == "999,999" for node in svg.findall(".//{*}text")), 2)
+
     def test_nested_duplicate_month_and_metric_keys_produce_no_report(self):
         source = self.directory / "months.json"
         for duplicate, raw in (
-            ("month", '{"through":"2024-02-29","months":{'
-             '"01":{"active_days":1,"sessions":2,"commits":0},'
-             '"01":{"active_days":1,"sessions":3,"commits":0}}}'),
-            ("metric", '{"through":"2024-02-29","months":{'
-             '"01":{"active_days":1,"sessions":2,"sessions":3,"commits":0}}}'),
+            (
+                "month",
+                (
+                    '{"through":"2024-02-29","months":{'
+                    '"01":{"active_days":1,"sessions":2,"commits":0},'
+                    '"01":{"active_days":1,"sessions":3,"commits":0}}}'
+                ),
+            ),
+            (
+                "metric",
+                (
+                    '{"through":"2024-02-29","months":{'
+                    '"01":{"active_days":1,"sessions":2,"sessions":3,"commits":0}}}'
+                ),
+            ),
         ):
             with self.subTest(duplicate=duplicate):
                 source.write_text(raw, encoding="utf-8")
@@ -182,6 +233,135 @@ class YearReportTests(unittest.TestCase):
         self.run_cli("--input", str(source), "--lang", "en", "--no-poster")
         table = (self.out / "year_20240229_en.md").read_text(encoding="utf-8")
         self.assertIn("| 2024-01 | 2 | 3 | 5 |", table)
+
+    def test_non_ascii_output_path_with_legacy_console(self):
+        out = self.directory / os.fsdecode("年报".encode())
+        result = subprocess.run(
+            [sys.executable, SCRIPTS / "year_report.py", "--demo", "--out", str(out)],
+            env=dict(os.environ, PYTHONIOENCODING="ascii", PYTHONUTF8="1"),
+            capture_output=True, check=True,
+        )
+        self.assertEqual(result.stderr, b"")
+        lines = result.stdout.decode("ascii").splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertEqual({path.name for path in out.iterdir()},
+                         {path.name for path in SAMPLES.glob("demo_year_*") if path.suffix in (".md", ".svg")})
+        for path in out.iterdir():
+            self.assertTrue(any(path.name in line for line in lines))
+
+    def test_codex_symlink_loop_reports_usage_error(self):
+        path = self.directory / "loop"
+        path.symlink_to(path)
+        error = io.StringIO()
+        with redirect_stderr(error), self.assertRaises(SystemExit) as exit_code:
+            self.run_cli("--codex-db", str(path))
+        self.assertEqual(exit_code.exception.code, 2)
+        self.assertNotIn("Traceback", error.getvalue())
+        self.assertFalse(self.out.exists())
+
+    def test_bounded_read_even_if_file_grows_before_open(self):
+        path = self.directory / "growing.json"
+        path.write_bytes(b"{}")
+        stream = io.BytesIO(monthly({"01": counts()}).encode().ljust(100000))
+        with patch.object(Path, "open", return_value=stream) as opened, patch.object(
+            stream, "read", wraps=stream.read
+        ) as read:
+            with self.assertRaisesRegex(ValueError, "64 KiB"):
+                report.read_monthly_json(path)
+            opened.assert_called_once_with("rb")
+            read.assert_called_once_with(65537)
+
+    def test_invalid_utf8_reports_no_input_bytes(self):
+        source = self.directory / "invalid.json"
+        source.write_bytes(b'{"private":"CANARY\xff"}')
+        with self.assertRaisesRegex(ValueError, "^expected UTF-8 encoded JSON$"):
+            report.read_monthly_json(source)
+        error = io.StringIO()
+        with redirect_stderr(error), self.assertRaises(SystemExit) as exit_code:
+            self.run_cli("--input", str(source))
+        self.assertEqual(exit_code.exception.code, 2)
+        self.assertIn("expected UTF-8", error.getvalue())
+        for detail in ("CANARY", "0xff", "Traceback"):
+            self.assertNotIn(detail, error.getvalue())
+        self.assertFalse(self.out.exists())
+
+    def test_out_must_be_a_directory(self):
+        file = self.directory / "file"
+        file.write_bytes(b"keep")
+        broken = self.directory / "broken"
+        broken.symlink_to(self.directory / "missing")
+        for path in (file, broken):
+            with self.subTest(path=path):
+                self.out = path
+                error = io.StringIO()
+                with redirect_stderr(error), self.assertRaises(SystemExit) as exit_code:
+                    self.run_cli("--demo")
+                self.assertEqual(exit_code.exception.code, 2)
+                self.assertIn("--out must be a directory", error.getvalue())
+                self.assertNotIn("Traceback", error.getvalue())
+        self.assertEqual(file.read_bytes(), b"keep")
+        self.assertTrue(broken.is_symlink())
+        self.assertFalse(broken.exists())
+
+    def test_partial_write_rolls_back_created_files_without_printing_success(self):
+        self.out.mkdir()
+        unrelated = self.out / "unrelated"
+        unrelated.write_bytes(b"keep")
+        original_open = Path.open
+
+        def fail_second_write(path, mode="r", **kwargs):
+            stream = original_open(path, mode, **kwargs)
+            if mode == "x" and path.name.endswith("_zh.svg"):
+                write = stream.write
+
+                def interrupted(content):
+                    write(content[:10])
+                    raise OSError("simulated disk full")
+
+                stream.write = interrupted
+            return stream
+
+        output, error = io.StringIO(), io.StringIO()
+        failing_open = patch.object(Path, "open", fail_second_write)
+        with failing_open, redirect_stdout(output), redirect_stderr(error), self.assertRaises(SystemExit) as exit_code:
+            report.main(["--demo", "--out", str(self.out)])
+        self.assertEqual(exit_code.exception.code, 2)
+        self.assertIn("simulated disk full", error.getvalue())
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(list(self.out.iterdir()), [unrelated])
+        self.assertEqual(unrelated.read_bytes(), b"keep")
+
+    def test_concurrent_create_after_preflight_is_preserved(self):
+        collision = self.out / "demo_year_20261212_en.md"
+        original_open = Path.open
+
+        def racing_open(path, mode="r", **kwargs):
+            if mode == "x" and path == collision:
+                with original_open(path, "wb") as stream:
+                    stream.write(b"another writer")
+            return original_open(path, mode, **kwargs)
+
+        with patch.object(Path, "open", racing_open), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_cli("--demo")
+        self.assertEqual(list(self.out.iterdir()), [collision])
+        self.assertEqual(collision.read_bytes(), b"another writer")
+
+    def test_rollback_preserves_replacement_of_an_earlier_output(self):
+        first = self.out / "demo_year_20261212_zh.md"
+        replacement = self.directory / "replacement"
+        replacement.write_bytes(b"another writer")
+        original_open = Path.open
+
+        def racing_open(path, mode="r", **kwargs):
+            if mode == "x" and path.name.endswith("_en.md"):
+                replacement.replace(first)
+                raise OSError("simulated disk full")
+            return original_open(path, mode, **kwargs)
+
+        with patch.object(Path, "open", racing_open), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_cli("--demo")
+        self.assertEqual(list(self.out.iterdir()), [first])
+        self.assertEqual(first.read_bytes(), b"another writer")
 
     def test_existing_file_stops_all_writes(self):
         self.out.mkdir()
@@ -241,6 +421,36 @@ class YearReportTests(unittest.TestCase):
         with patch("sqlite3.connect", side_effect=instrument):
             report.codex_counts(path, 2024, date(2024, 12, 31))
         self.assertEqual(fields, {"created_at"})
+
+    def test_codex_special_uri_characters_and_literal_sidecar_names(self):
+        folder = self.directory / "local #1?%20"
+        folder.mkdir()
+        stamp = int(datetime(2024, 2, 29, 12).timestamp())
+        path = self.make_db([stamp], folder / "state #?%23.sqlite")
+        before = path.read_bytes()
+        mtime = path.stat().st_mtime_ns
+        directory_mtime = folder.stat().st_mtime_ns
+        self.assertEqual(report.codex_counts(path, 2024, date(2024, 2, 29))[1][-1], counts(1, 1))
+        self.assertEqual(folder.stat().st_mtime_ns, directory_mtime)
+        self.assertEqual(list(folder.iterdir()), [path])
+        for suffix in ("-wal", "-journal"):
+            with self.subTest(suffix=suffix):
+                sidecar = Path(str(path) + suffix)
+                sidecar.write_bytes(b"pending")
+                with self.assertRaisesRegex(ValueError, "journal"):
+                    report.codex_counts(path, 2024, date(2024, 2, 29))
+                self.assertEqual(sidecar.read_bytes(), b"pending")
+                self.assertEqual(set(folder.iterdir()), {path, sidecar})
+                sidecar.unlink()
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(path.stat().st_mtime_ns, mtime)
+
+    def test_codex_missing_created_at_is_a_validation_error_even_for_empty_threads(self):
+        path = self.directory / "missing-column.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE threads(id INTEGER)")
+        with self.assertRaisesRegex(ValueError, r"threads\.created_at"):
+            report.codex_counts(path, 2024, date(2024, 12, 31))
 
     def test_codex_missing_data_does_not_fall_back_to_demo_or_other_years(self):
         path = self.make_db([int(datetime(2023, 12, 31).timestamp())])
@@ -385,7 +595,7 @@ class YearReportTests(unittest.TestCase):
         # 2024-12-31T20:00:00Z is 2024-12-31 in UTC / Los Angeles, and 2025-01-01 in Shanghai.
         ts = 1735675200
         path = self.make_db([ts])
-        script = ROOT / "skills/readme-skill/scripts/year_report.py"
+        script = SCRIPTS / "year_report.py"
 
         for tz, year, expected_month, expected_range in (
             ("UTC", "2024", "| 2024-12 | 1 | 1 | — |", "2024-01-01 — 2024-12-31"),
@@ -410,7 +620,7 @@ class YearReportTests(unittest.TestCase):
                 ],
                 env=env,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 check=True,
             )
             self.assertIn(str(out), proc.stdout)
@@ -434,7 +644,8 @@ class YearReportTests(unittest.TestCase):
             ],
             env=dict(os.environ, TZ="Asia/Shanghai"),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            check=False,
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("no dated Codex threads", proc.stderr)
@@ -465,7 +676,7 @@ class YearReportTests(unittest.TestCase):
             self.run_cli("--input", str(big_json))
 
     def test_codex_rejects_incompatible_sqlite_schemas(self):
-        script = ROOT / "skills/readme-skill/scripts/year_report.py"
+        script = SCRIPTS / "year_report.py"
         cases = (
             (
                 "missing_threads_table",
@@ -501,7 +712,8 @@ class YearReportTests(unittest.TestCase):
                         str(out),
                     ],
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8",
+                    check=False,
                 )
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn(expected_error, proc.stderr)
@@ -514,27 +726,25 @@ class YearReportTests(unittest.TestCase):
                     self.assertFalse(Path(str(path) + suffix).exists())
 
     def test_svg_desc_includes_cutoff_and_headline_metrics_for_both_locales(self):
-        def read_desc(svg_text):
-            svg = ElementTree.fromstring(svg_text)
-            desc = svg.find("{http://www.w3.org/2000/svg}desc")
-            self.assertIsNotNone(desc)
-            return desc.text or ""
-
         # Demo posters: cutoff, active days/months, new sessions and local commits.
         for locale, expected in (
             (
                 "en",
-                "Through 2026-12-12: 192 recorded active days across 12 months. "
-                "New sessions: 546. Local commits: 352 (11 / 12 months recorded)."
-                " Active days by month. January, 8 days. February, 11 days. March, 16 days. "
-                "April, 14 days. May, 21 days. June, 17 days. July, 13 days. August, 19 days. "
-                "September, 23 days. October, 26 days. November, 18 days. December, 6 days.",
+                (
+                    "Through 2026-12-12: 192 recorded active days across 12 months. "
+                    "New sessions: 546. Local commits: 352 (11 / 12 months recorded)."
+                    " Active days by month. January, 8 days. February, 11 days. March, 16 days. "
+                    "April, 14 days. May, 21 days. June, 17 days. July, 13 days. August, 19 days. "
+                    "September, 23 days. October, 26 days. November, 18 days. December, 6 days."
+                ),
             ),
             (
                 "zh",
-                "截至 2026-12-12：已记录 192 个活跃日，覆盖 12 个月。新会话：546。本地提交：352（有记录的月份 11 / 12）。"
-                "每月活跃天数为1月8天，2月11天，3月16天，4月14天，5月21天，6月17天，"
-                "7月13天，8月19天，9月23天，10月26天，11月18天，12月6天。",
+                (
+                    "截至 2026-12-12：已记录 192 个活跃日，覆盖 12 个月。新会话：546。本地提交：352（有记录的月份 11 / 12）。"
+                    "每月活跃天数为1月8天，2月11天，3月16天，4月14天，5月21天，6月17天，"
+                    "7月13天，8月19天，9月23天，10月26天，11月18天，12月6天。"
+                ),
             ),
         ):
             with self.subTest(case=f"demo_{locale}"):
@@ -609,12 +819,6 @@ class YearReportTests(unittest.TestCase):
                     self.assertNotIn("4月" if zh else "April", text)
 
     def test_svg_desc_reports_partial_session_and_commit_coverage_independently(self):
-        def read_desc(svg_text):
-            svg = ElementTree.fromstring(svg_text)
-            desc = svg.find("{http://www.w3.org/2000/svg}desc")
-            self.assertIsNotNone(desc)
-            return desc.text or ""
-
         # Identical headline totals (active=4, sessions=5, commits=2), different coverage.
         through, full_rows = report.parse(monthly({"01": counts(3, 3, 2), "02": counts(1, 2, 0)}))
         _, partial_both = report.parse(monthly({"01": counts(3, 5, 2), "02": counts(1, None, None)}))
@@ -664,7 +868,7 @@ class YearReportTests(unittest.TestCase):
         self.assertIn("新会话：0（有记录的月份 1 / 2）。本地提交：无记录。", zh_zero)
 
     def test_monthly_json_input_size_boundary(self):
-        script = ROOT / "skills/readme-skill/scripts/year_report.py"
+        script = SCRIPTS / "year_report.py"
         payload = monthly({"01": counts(3, 5, 2), "02": counts(4, 6, 1)}, "2024-02-29")
         base_bytes = payload.encode("utf-8")
         self.assertLess(len(base_bytes), 65536)
@@ -691,7 +895,8 @@ class YearReportTests(unittest.TestCase):
                 str(ok_out),
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            check=False,
         )
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
         md_path = ok_out / "year_20240229_en.md"
@@ -714,7 +919,8 @@ class YearReportTests(unittest.TestCase):
                 str(fail_out),
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            check=False,
         )
         self.assertNotEqual(fail_proc.returncode, 0)
         self.assertIn("expected a local JSON file up to 64 KiB", fail_proc.stderr)

@@ -3,8 +3,9 @@
 import argparse
 import calendar
 import json
+import os
 import sqlite3
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import date
 from pathlib import Path
 from xml.etree import ElementTree
@@ -12,6 +13,24 @@ from xml.sax.saxutils import escape
 
 FIELDS = ("active_days", "sessions", "commits")
 DEMO = Path(__file__).with_name("year_demo.json")
+MAX_INPUT_BYTES = 65536
+
+
+def read_monthly_json(path):
+    if not path.is_file():
+        raise ValueError("expected a local JSON file up to 64 KiB")
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_INPUT_BYTES + 1)
+    if len(raw) > MAX_INPUT_BYTES:
+        raise ValueError("expected a local JSON file up to 64 KiB")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("expected UTF-8 encoded JSON") from None
+
+
+def reject_constant(value):
+    raise ValueError("non-finite numbers are not valid JSON")
 
 
 def unique_keys(pairs):
@@ -26,8 +45,8 @@ def unique_keys(pairs):
 def parse(raw, *, today=None):
     """Allow an ISO date, month keys and non-negative integers or null. No free text."""
     try:
-        data = json.loads(raw, object_pairs_hook=unique_keys)
-    except json.JSONDecodeError:
+        data = json.loads(raw, object_pairs_hook=unique_keys, parse_constant=reject_constant)
+    except (json.JSONDecodeError, RecursionError):
         raise ValueError("expected one JSON object") from None
     if not isinstance(data, dict) or set(data) != {"through", "months"}:
         raise ValueError("expected exactly through and months")
@@ -66,9 +85,9 @@ def codex_counts(path, year, today):
     if not 1970 <= year <= today.year:
         raise ValueError("choose a year between 1970 and the current local year")
     through = min(date(year, 12, 31), today)
-    path = path.resolve()
     if not path.is_file():
         raise ValueError("supply a closed local Codex database")
+    path = path.resolve(strict=True)
     # Immutable SQLite connections ignore pending WAL entries. Fail visibly instead.
     for suffix in ("-wal", "-journal"):
         sidecar = Path(str(path) + suffix)
@@ -77,6 +96,9 @@ def codex_counts(path, year, today):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='threads'").fetchone():
             raise ValueError("expected a threads table")
+        columns = db.execute("PRAGMA table_info(threads)")
+        if not any(column[1].lower() == "created_at" for column in columns):
+            raise ValueError("expected a closed SQLite database with threads.created_at in Unix seconds")
         # Reject unknown timestamp layouts rather than treating them as empty months.
         if db.execute("""SELECT 1 FROM threads WHERE typeof(created_at) != 'integer'
                          OR created_at NOT BETWEEN 0 AND 253402300799 LIMIT 1""").fetchone():
@@ -365,6 +387,15 @@ def poster(through, rows, zh, demo, codex=False):
     return result
 
 
+def remove_created_file(target, created):
+    """Leave a replacement alone if another writer took over the name."""
+    try:
+        if os.path.samestat(target.lstat(), created):
+            target.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -387,9 +418,7 @@ def main(argv=None):
             if args.year is not None:
                 raise ValueError("--year only applies to --codex-db")
             path = DEMO if args.demo else args.input
-            if not path.is_file() or path.stat().st_size > 65536:
-                raise ValueError("expected a local JSON file up to 64 KiB")
-            through, rows = parse(path.read_text(encoding="utf-8-sig"), today=None if args.demo else date.today())
+            through, rows = parse(read_monthly_json(path), today=None if args.demo else date.today())
             prefix = "demo_" if args.demo else ""
         stem = prefix + "year_" + through.isoformat().replace("-", "")
         outputs = {}
@@ -399,14 +428,25 @@ def main(argv=None):
                 outputs[args.out / f"{stem}_{lang}.svg"] = poster(
                     through, rows, lang == "zh", args.demo, codex
                 )
+        if (args.out.exists() or args.out.is_symlink()) and not args.out.is_dir():
+            raise ValueError("--out must be a directory")
         args.out.mkdir(parents=True, exist_ok=True)
         for target in outputs:
             if target.exists() or target.is_symlink():
                 raise ValueError("output already exists. Select a fresh directory with --out")
-        for target, content in outputs.items():
-            with target.open("x", encoding="utf-8", newline="\n") as stream:
-                stream.write(content)
-            print(target)
+        with ExitStack() as rollback:
+            for target, content in outputs.items():
+                with target.open("x", encoding="utf-8", newline="\n") as stream:
+                    # Register only successful exclusive creates, before writing or flushing.
+                    rollback.callback(remove_created_file, target, os.fstat(stream.fileno()))
+                    stream.write(content)
+            rollback.pop_all()
+        for target in outputs:
+            try:
+                print(target)
+            except UnicodeEncodeError:
+                # A legacy console may not be able to display the output directory.
+                print(ascii(str(target)))
     except sqlite3.Error:
         parser.error("expected a closed SQLite database with threads.created_at in Unix seconds")
     except (ValueError, OSError) as error:
