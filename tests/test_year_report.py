@@ -104,6 +104,19 @@ class YearReportTests(unittest.TestCase):
         self.assertIn("4.00", report.markdown(through, rows, False, False))
         self.assertEqual(report.stats(rows, "commits"), (None, 0))
 
+    def test_monthly_session_limit_does_not_cap_annual_total(self):
+        months = {f"{month:02}": counts(days=28, sessions=999_999) for month in range(1, 13)}
+        through, rows = report.parse(monthly(months, "2024-12-31"))
+        self.assertIn("| New sessions | 11,999,988 | 12/12 |", report.markdown(through, rows, False, False))
+        svg = ElementTree.fromstring(report.poster(through, rows, False, False))
+        self.assertIn("11,999,988", [node.text for node in svg.iter("{http://www.w3.org/2000/svg}text")])
+
+        del months["02"]
+        through, rows = report.parse(monthly(months, "2024-12-31"))
+        table = report.markdown(through, rows, False, False)
+        self.assertIn("| New sessions | 10,999,989 | 11/12 |", table)
+        self.assertIn("| 2024-02 | — | — | — |", table)
+
     def test_calendar_and_counter_validation(self):
         report.parse(monthly({"02": counts(29, 29)}))
         for raw in (
@@ -115,6 +128,7 @@ class YearReportTests(unittest.TestCase):
             monthly({"01": counts(0, 1)}),
             monthly({"01": counts(None, None)}),
             monthly({"01": counts(1, False)}),
+            monthly({"01": counts(sessions=1_000_000)}),
             monthly({"01": counts(commits=-1)}),
             monthly({"01": counts(commits=2.5)}),
             monthly({"01": counts()}, "2024-02-30"),
@@ -156,6 +170,46 @@ class YearReportTests(unittest.TestCase):
         self.assertIn("| 2024-02 | 29 | 999,999 | 999,999 |", report.markdown(through, rows, False, False))
         svg = ElementTree.fromstring(report.poster(through, rows, False, False))
         self.assertEqual(sum(node.text == "999,999" for node in svg.findall(".//{*}text")), 2)
+
+    def test_nested_duplicate_month_and_metric_keys_produce_no_report(self):
+        source = self.directory / "months.json"
+        for duplicate, raw in (
+            (
+                "month",
+                (
+                    '{"through":"2024-02-29","months":{'
+                    '"01":{"active_days":1,"sessions":2,"commits":0},'
+                    '"01":{"active_days":1,"sessions":3,"commits":0}}}'
+                ),
+            ),
+            (
+                "metric",
+                (
+                    '{"through":"2024-02-29","months":{'
+                    '"01":{"active_days":1,"sessions":2,"sessions":3,"commits":0}}}'
+                ),
+            ),
+        ):
+            with self.subTest(duplicate=duplicate):
+                source.write_text(raw, encoding="utf-8")
+                error = io.StringIO()
+                with redirect_stderr(error), self.assertRaises(SystemExit) as caught:
+                    self.run_cli("--input", str(source))
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn("duplicate JSON key", error.getvalue())
+                self.assertFalse(self.out.exists())
+
+    def test_distinct_months_can_repeat_metric_names(self):
+        source = self.directory / "months.json"
+        source.write_text(
+            '{"through":"2024-02-29","months":{'
+            '"01":{"active_days":1,"sessions":2,"commits":0},'
+            '"02":{"active_days":1,"sessions":3,"commits":0}}}',
+            encoding="utf-8",
+        )
+        self.run_cli("--input", str(source), "--lang", "en", "--no-poster")
+        table = (self.out / "year_20240229_en.md").read_text(encoding="utf-8")
+        self.assertIn("| New sessions | 5 | 2/2 |", table)
 
     def test_unexpected_personal_fields_are_rejected_without_echo(self):
         for row in (dict(counts(), title="PRIVATE-CANARY"), counts(commits="PRIVATE-CANARY")):
@@ -676,12 +730,21 @@ class YearReportTests(unittest.TestCase):
         for locale, expected in (
             (
                 "en",
-                ("Through 2026-12-12: 192 recorded active days across 12 months. "
-                 "New sessions: 546. Local commits: 352 (11 / 12 months recorded)."),
+                (
+                    "Through 2026-12-12: 192 recorded active days across 12 months. "
+                    "New sessions: 546. Local commits: 352 (11 / 12 months recorded)."
+                    " Active days by month. January, 8 days. February, 11 days. March, 16 days. "
+                    "April, 14 days. May, 21 days. June, 17 days. July, 13 days. August, 19 days. "
+                    "September, 23 days. October, 26 days. November, 18 days. December, 6 days."
+                ),
             ),
             (
                 "zh",
-                "截至 2026-12-12：已记录 192 个活跃日，覆盖 12 个月。新会话：546。本地提交：352（有记录的月份 11 / 12）。",
+                (
+                    "截至 2026-12-12：已记录 192 个活跃日，覆盖 12 个月。新会话：546。本地提交：352（有记录的月份 11 / 12）。"
+                    "每月活跃天数为1月8天，2月11天，3月16天，4月14天，5月21天，6月17天，"
+                    "7月13天，8月19天，9月23天，10月26天，11月18天，12月6天。"
+                ),
             ),
         ):
             with self.subTest(case=f"demo_{locale}"):
@@ -736,6 +799,24 @@ class YearReportTests(unittest.TestCase):
         )
         self.assertIn("新会话：0。", zh_codex_zero)
         self.assertIn("每活跃日会话数：无记录。", zh_codex_zero)
+
+    def test_svg_desc_distinguishes_monthly_patterns_with_the_same_totals(self):
+        through, first = report.parse(monthly({"01": counts(2, 2), "02": counts(0, 0)}, "2024-03-12"))
+        _, second = report.parse(monthly({"01": counts(0, 0), "02": counts(2, 2)}, "2024-03-12"))
+        for zh, early, late in (
+            (False, "January, 2 days. February, 0 days. March, unavailable.",
+             "January, 0 days. February, 2 days. March, unavailable."),
+            (True, "1月2天，2月0天，3月无记录。", "1月0天，2月2天，3月无记录。"),
+        ):
+            with self.subTest(zh=zh):
+                descriptions = []
+                for rows in (first, second):
+                    root = ElementTree.fromstring(report.poster(through, rows, zh, False))
+                    descriptions.append(root.findtext("{http://www.w3.org/2000/svg}desc") or "")
+                self.assertTrue(descriptions[0].endswith(early), descriptions[0])
+                self.assertTrue(descriptions[1].endswith(late), descriptions[1])
+                for text in descriptions:
+                    self.assertNotIn("4月" if zh else "April", text)
 
     def test_svg_desc_reports_partial_session_and_commit_coverage_independently(self):
         # Identical headline totals (active=4, sessions=5, commits=2), different coverage.
