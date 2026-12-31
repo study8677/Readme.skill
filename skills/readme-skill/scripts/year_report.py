@@ -3,6 +3,7 @@
 import argparse
 import calendar
 import json
+import os
 import sqlite3
 from contextlib import ExitStack, closing
 from datetime import date
@@ -84,9 +85,9 @@ def codex_counts(path, year, today):
     if not 1970 <= year <= today.year:
         raise ValueError("choose a year between 1970 and the current local year")
     through = min(date(year, 12, 31), today)
-    path = path.resolve()
     if not path.is_file():
         raise ValueError("supply a closed local Codex database")
+    path = path.resolve(strict=True)
     # Immutable SQLite connections ignore pending WAL entries. Fail visibly instead.
     for suffix in ("-wal", "-journal"):
         sidecar = Path(str(path) + suffix)
@@ -374,6 +375,15 @@ def poster(through, rows, zh, demo, codex=False):
     return result
 
 
+def remove_created_file(target, created):
+    """Leave a replacement alone if another writer took over the name."""
+    try:
+        if os.path.samestat(target.lstat(), created):
+            target.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -416,11 +426,15 @@ def main(argv=None):
             for target, content in outputs.items():
                 with target.open("x", encoding="utf-8", newline="\n") as stream:
                     # Register only successful exclusive creates, before writing or flushing.
-                    rollback.callback(target.unlink, missing_ok=True)
+                    rollback.callback(remove_created_file, target, os.fstat(stream.fileno()))
                     stream.write(content)
             rollback.pop_all()
         for target in outputs:
-            print(target)
+            try:
+                print(target)
+            except UnicodeEncodeError:
+                # A legacy console may not be able to display the output directory.
+                print(ascii(str(target)))
     except sqlite3.Error:
         parser.error("expected a closed SQLite database with threads.created_at in Unix seconds")
     except (ValueError, OSError) as error:

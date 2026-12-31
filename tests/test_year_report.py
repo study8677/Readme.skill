@@ -169,6 +169,31 @@ class YearReportTests(unittest.TestCase):
         table = (self.out / "year_20240229_en.md").read_text(encoding="utf-8")
         self.assertIn("| 2024-01 | 2 | 3 | 5 |", table)
 
+    def test_non_ascii_output_path_with_legacy_console(self):
+        out = self.directory / os.fsdecode("年报".encode("utf-8"))
+        result = subprocess.run(
+            [sys.executable, report.__file__, "--demo", "--out", str(out)],
+            env=dict(os.environ, PYTHONIOENCODING="ascii", PYTHONUTF8="1"),
+            capture_output=True, check=True,
+        )
+        self.assertEqual(result.stderr, b"")
+        lines = result.stdout.decode("ascii").splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertEqual({path.name for path in out.iterdir()},
+                         {path.name for path in SAMPLES.glob("demo_year_*") if path.suffix in (".md", ".svg")})
+        for path in out.iterdir():
+            self.assertTrue(any(path.name in line for line in lines))
+
+    def test_codex_symlink_loop_reports_usage_error(self):
+        path = self.directory / "loop"
+        path.symlink_to(path)
+        error = io.StringIO()
+        with redirect_stderr(error), self.assertRaises(SystemExit) as exit_code:
+            self.run_cli("--codex-db", str(path))
+        self.assertEqual(exit_code.exception.code, 2)
+        self.assertNotIn("Traceback", error.getvalue())
+        self.assertFalse(self.out.exists())
+
     def test_bounded_read_even_if_file_grows_before_open(self):
         path = self.directory / "growing.json"
         path.write_bytes(b"{}")
@@ -255,6 +280,23 @@ class YearReportTests(unittest.TestCase):
             self.run_cli("--demo")
         self.assertEqual(list(self.out.iterdir()), [collision])
         self.assertEqual(collision.read_bytes(), b"another writer")
+
+    def test_rollback_preserves_replacement_of_an_earlier_output(self):
+        first = self.out / "demo_year_20261212_zh.md"
+        replacement = self.directory / "replacement"
+        replacement.write_bytes(b"another writer")
+        original_open = Path.open
+
+        def racing_open(path, mode="r", **kwargs):
+            if mode == "x" and path.name.endswith("_en.md"):
+                replacement.replace(first)
+                raise OSError("simulated disk full")
+            return original_open(path, mode, **kwargs)
+
+        with patch.object(Path, "open", racing_open), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_cli("--demo")
+        self.assertEqual(list(self.out.iterdir()), [first])
+        self.assertEqual(first.read_bytes(), b"another writer")
 
     def test_existing_file_stops_all_writes(self):
         self.out.mkdir()
