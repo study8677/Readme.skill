@@ -203,17 +203,21 @@ profile 模式才能直接当总量使用。若某个 Claude 字段只有全局�
 ### 2.2 Slash-command 热度
 
 `~/.claude/history.jsonl` —— 每行 `{display, timestamp, project, sessionId}`。
+Step 3.2 复用 `readme_history` 定义。单独分析 Codex 时只定义函数，跳过 Claude 调用。
 
 ```bash
 # 只统计有效 JSON 对象。窗口模式先按本地日期过滤，跳过无时间或无时区的记录。
-python3 - "$HOME/.claude/history.jsonl" "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
+readme_history() {
+  [ -f "$HOME/.$1/history.jsonl" ] || return 0
+  python3 - "$HOME/.$1/history.jsonl" "$1" "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
 from collections import Counter
 from datetime import date, datetime
 import json
 import re
 import sys
 
-path, requested, start, end = sys.argv[1:]
+path, source, requested, start, end = sys.argv[1:]
+sys.stdout.reconfigure(errors="backslashreplace")
 window = (date.fromisoformat(start), date.fromisoformat(end)) if requested == "1" else None
 
 # Python 3.9 needs 3 or 6 fractional digits and an offset with a colon.
@@ -250,6 +254,8 @@ def local_day(value):
 
 total = 0
 commands = Counter()
+sessions = set()
+sample = []
 with open(path, "rb") as history:
     for line in history:
         try:
@@ -259,15 +265,29 @@ with open(path, "rb") as history:
         if not isinstance(entry, dict):
             continue
         if window:
-            day = local_day(entry.get("timestamp"))
+            day = local_day(entry.get("ts" if source == "codex" else "timestamp"))
             if day is None or not window[0] <= day < window[1]:
                 continue
         total += 1
+        if source == "codex":
+            session = entry.get("session_id")
+            if isinstance(session, str) and session:
+                sessions.add(session)
+            text = entry.get("text")
+            if isinstance(text, str) and len(sample) < 300:
+                sample.extend(text.splitlines()[:300 - len(sample)])
+            continue
         display = entry.get("display")
         if isinstance(display, str) and display.startswith("/"):
             token = display.split(maxsplit=1)[0]
-            if len(token) > 1:
+            if len(token) > 1 and "/" not in token[1:] and token.isprintable():
                 commands[token] += 1
+
+if source == "codex":
+    print(f"total={total} sessions={len(sessions)}")
+    for line in sample:
+        print(line)
+    sys.exit()
 
 cmd = sum(commands.values())
 ranked = sorted(commands.items(), key=lambda pair: (pair[1], pair[0]), reverse=True)
@@ -275,6 +295,8 @@ for name, count in ranked[:15]:
     print(f"{count:7} {name}")
 print(f"total={total} cmd={cmd} plain={total - cmd}")
 PY
+}
+readme_history claude
 ```
 
 记录：`/effort`、`/plan`、`/skill*`、`/usage`、`/clear`、`/resume`、`/compact`、`/init` 各自次数。
@@ -380,43 +402,56 @@ The primary analytics store is `~/.codex/state_5.sqlite`, table `threads`.
 ```bash
 CODEX_DB="$HOME/.codex/state_5.sqlite"
 
-# If WINDOW_REQUESTED=1, compute unix-second bounds once and add the filter to
-# every threads query below. For queries that already have WHERE, append `AND`.
-FROM_TS=$(date -j -f "%Y-%m-%d" "$REPORT_START" +%s 2>/dev/null || true)
-TO_TS=$(date -j -f "%Y-%m-%d" "$REPORT_END_EXCL" +%s 2>/dev/null || true)
-# created_at >= FROM_TS AND created_at < TO_TS
+# Compute both local midnights independently, including across DST changes.
+# Only interpolate validated integer seconds. Invalid windows must stop the queries.
+THREAD_FILTER=1
+if [ "${WINDOW_REQUESTED:-0}" = 1 ]; then
+  THREAD_FILTER=$(python3 - "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
+from datetime import date, datetime, time
+import sys
+
+try:
+    start, end = (int(datetime.combine(date.fromisoformat(day), time.min).timestamp())
+                  for day in sys.argv[1:])
+except (OSError, OverflowError, ValueError):
+    sys.exit("Invalid Codex report window")
+if start >= end:
+    sys.exit("Invalid Codex report window")
+print(f"created_at >= {start} AND created_at < {end}")
+PY
+  ) || exit 1
+fi
 
 # Aggregate
-readme_sqlite "$CODEX_DB" "SELECT COUNT(*), SUM(tokens_used), MIN(created_at), MAX(created_at) FROM threads;"
+readme_sqlite "$CODEX_DB" "SELECT COUNT(*), SUM(tokens_used), MIN(created_at), MAX(created_at) FROM threads WHERE $THREAD_FILTER;"
 
 # Model breakdown (note: empty/NULL model = older sessions, label as 'Codex (未标注)')
 readme_sqlite "$CODEX_DB" "SELECT COALESCE(NULLIF(model,''),'Codex(未标注)'), COUNT(*), SUM(tokens_used) \
-     FROM threads GROUP BY 1 ORDER BY 3 DESC;"
+     FROM threads WHERE $THREAD_FILTER GROUP BY 1 ORDER BY 3 DESC;"
 
 # Reasoning effort distribution (xhigh / high / medium / low / unspecified)
 readme_sqlite "$CODEX_DB" "SELECT COALESCE(NULLIF(reasoning_effort,''),'unspecified'), COUNT(*) \
-     FROM threads GROUP BY 1 ORDER BY 2 DESC;"
+     FROM threads WHERE $THREAD_FILTER GROUP BY 1 ORDER BY 2 DESC;"
 
 # Top 15 working dirs
-readme_sqlite "$CODEX_DB" "SELECT cwd, COUNT(*), SUM(tokens_used) FROM threads \
-     WHERE cwd != '' GROUP BY cwd ORDER BY 2 DESC LIMIT 15;"
+readme_sqlite "$CODEX_DB" "SELECT cwd, COUNT(*), SUM(tokens_used) FROM threads WHERE $THREAD_FILTER AND cwd != '' GROUP BY cwd ORDER BY 2 DESC LIMIT 15;"
 
 # Calendar buckets use the local timezone, matching the CLI timeline and active days.
 # Keep time-window filters on the original Unix-second created_at values.
 # Hour-of-day heatmap
 readme_sqlite "$CODEX_DB" "SELECT strftime('%H', datetime(created_at,'unixepoch','localtime')), COUNT(*) \
-     FROM threads GROUP BY 1 ORDER BY 1;"
+     FROM threads WHERE $THREAD_FILTER GROUP BY 1 ORDER BY 1;"
 
 # Day-of-activity timeseries
-readme_sqlite "$CODEX_DB" "SELECT date(created_at,'unixepoch','localtime'), COUNT(*) FROM threads GROUP BY 1;"
+readme_sqlite "$CODEX_DB" "SELECT date(created_at,'unixepoch','localtime'), COUNT(*) FROM threads WHERE $THREAD_FILTER GROUP BY 1;"
 
-# Sample titles + first user messages for keyword extraction (titles only — no body)
-readme_sqlite "$CODEX_DB" "SELECT title FROM threads WHERE title != '' ORDER BY created_at DESC LIMIT 200;"
-readme_sqlite "$CODEX_DB" "SELECT first_user_message FROM threads WHERE first_user_message != '' \
+# Sample titles + first user messages for keyword extraction (full profile and monthly reports only)
+readme_sqlite "$CODEX_DB" "SELECT title FROM threads WHERE $THREAD_FILTER AND title != '' ORDER BY created_at DESC LIMIT 200;"
+readme_sqlite "$CODEX_DB" "SELECT first_user_message FROM threads WHERE $THREAD_FILTER AND first_user_message != '' \
      ORDER BY created_at DESC LIMIT 200;"
 
 # CLI versions used (Codex evolution signal)
-readme_sqlite "$CODEX_DB" "SELECT cli_version, COUNT(*) FROM threads WHERE cli_version != '' \
+readme_sqlite "$CODEX_DB" "SELECT cli_version, COUNT(*) FROM threads WHERE $THREAD_FILTER AND cli_version != '' \
      GROUP BY 1 ORDER BY 2 DESC LIMIT 10;"
 
 # --- 以下为 v2.0 新增查询 ---
@@ -424,34 +459,27 @@ readme_sqlite "$CODEX_DB" "SELECT cli_version, COUNT(*) FROM threads WHERE cli_v
 # 月度聚合（Evolution 曲线用）
 readme_sqlite "$CODEX_DB" "SELECT strftime('%Y-%m', datetime(created_at,'unixepoch','localtime')), COUNT(*), \
      SUM(tokens_used), COALESCE(NULLIF(model,''),'unknown') \
-     FROM threads GROUP BY 1,4 ORDER BY 1,3 DESC;"
+     FROM threads WHERE $THREAD_FILTER GROUP BY 1,4 ORDER BY 1,3 DESC;"
 
 # CLI 版本时间线（Evolution 曲线用）
 readme_sqlite "$CODEX_DB" "SELECT cli_version, MIN(date(created_at,'unixepoch','localtime')), \
      MAX(date(created_at,'unixepoch','localtime')), COUNT(*) \
-     FROM threads WHERE cli_version != '' GROUP BY 1 ORDER BY 2;"
+     FROM threads WHERE $THREAD_FILTER AND cli_version != '' GROUP BY 1 ORDER BY 2;"
 
 # 每项目 token 消耗（双工具编排分析用）
 readme_sqlite "$CODEX_DB" "SELECT cwd, COALESCE(NULLIF(model,''),'unknown'), COUNT(*), SUM(tokens_used) \
-     FROM threads WHERE cwd != '' GROUP BY 1,2 ORDER BY 1,4 DESC;"
+     FROM threads WHERE $THREAD_FILTER AND cwd != '' GROUP BY 1,2 ORDER BY 1,4 DESC;"
 ```
 
 ### 3.2 Codex 全局历史
 
-`~/.codex/history.jsonl` — `{session_id, ts, text}`. Sample for keywords:
+`~/.codex/history.jsonl` — `{session_id, ts, text}`. In the same shell as the
+Step 2.2 function definition, count prompts and distinct sessions, then sample
+up to 300 lines for keywords. Filter by local date first, including Unix-second
+`ts` values. Keep the sample in memory and omit raw prompts from the report.
 
 ```bash
-wc -l ~/.codex/history.jsonl                                 # total prompts
-jq -r '.text' ~/.codex/history.jsonl | head -300 > /tmp/codex_text.txt   # corpus
-jq -r '.session_id' ~/.codex/history.jsonl | sort -u | wc -l # distinct sessions
-```
-
-时间窗口模式下，先按 `.ts` 过滤再做计数、关键词采样和 distinct sessions：
-
-```bash
-jq --arg start "$REPORT_START" --arg end "$REPORT_END_EXCL" '
-  select((.ts // "")[0:10] >= $start and (.ts // "")[0:10] < $end)
-' ~/.codex/history.jsonl
+readme_history codex
 ```
 
 ### 3.3 自研 artifacts
@@ -534,7 +562,7 @@ report：
 ```bash
 for f in "$KIRO_SESS"/*.jsonl; do
   head -50 "$f" | jq -r 'select(.role == "user") | .content // empty' 2>/dev/null
-done | head -300 > /tmp/kiro_corpus.txt   # 关键词语料
+done | head -300   # 关键词语料
 ```
 
 ### 3b.3 Kiro 基础设施层（agents / skills / steering / prompts / mcp）
@@ -1880,7 +1908,7 @@ print(f"SVG XML OK: {path}")
 PY
 
 if command -v rsvg-convert >/dev/null 2>&1; then
-  rsvg-convert -h 1920 "$POSTER_PATH" >/tmp/readme-skill-poster-smoke.png
+  rsvg-convert -h 1920 "$POSTER_PATH" >/dev/null
 fi
 ```
 

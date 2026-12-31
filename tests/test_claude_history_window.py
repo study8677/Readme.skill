@@ -1,4 +1,4 @@
-"""Run Step 2.2 with a temporary HOME containing only synthetic Claude history."""
+"""Run the Claude and Codex history snippets with only synthetic data."""
 
 import json
 import os
@@ -15,23 +15,31 @@ MAY = {"WINDOW_REQUESTED": "1", "REPORT_START": "2026-05-01", "REPORT_END_EXCL":
 
 
 class ClaudeHistoryTests(unittest.TestCase):
+    snippet: str
+    codex_snippet: str
+
     @classmethod
     def setUpClass(cls):
-        section = SKILL.read_text(encoding="utf-8").split("### 2.2 ", 1)[1].split("### 2.3 ", 1)[0]
+        skill = SKILL.read_text(encoding="utf-8")
+        section = skill.split("### 2.2 ", 1)[1].split("### 2.3 ", 1)[0]
         cls.snippet, = re.findall(r"```bash\n(.*?)\n```", section, re.S)
+        codex = skill.split("### 3.2 ", 1)[1].split("### 3.3 ", 1)[0]
+        invocation, = re.findall(r"```bash\n(.*?)\n```", codex, re.DOTALL)
+        cls.codex_snippet = cls.snippet.rsplit("\nreadme_history claude", 1)[0] + "\n" + invocation
 
-    def query(self, entries, tz="UTC", **window):
+    def query(self, entries, tz="UTC", source="claude", **window):
         with tempfile.TemporaryDirectory() as home:
-            path = Path(home) / ".claude/history.jsonl"
+            path = Path(home) / f".{source}/history.jsonl"
             path.parent.mkdir()
             with path.open("wb") as stream:
                 for entry in entries:
                     line = entry if isinstance(entry, bytes) else json.dumps(entry).encode("utf-8")
                     stream.write(line + b"\n")
+            snippet = self.codex_snippet if source == "codex" else self.snippet
             result = subprocess.run(
-                ["bash", "-eu", "-c", 'python3() { "$PYTHON" "$@"; }\n' + self.snippet],
+                ["bash", "-eu"], input='python3() { "$PYTHON" "$@"; }\n' + snippet,
                 env={"PATH": os.environ["PATH"], "PYTHON": sys.executable, "HOME": home, "TZ": tz, **window},
-                capture_output=True, text=True, check=True,
+                capture_output=True, encoding="utf-8", check=True,
             )
             self.assertEqual(result.stderr, "")
             return [line.strip() for line in result.stdout.splitlines()]
@@ -61,6 +69,25 @@ class ClaudeHistoryTests(unittest.TestCase):
     def test_bom_and_bare_slashes(self):
         entries = [b'\xef\xbb\xbf{"display":"/first arg"}', {"display": "/"}, {"display": "/ hello"}]
         self.assertEqual(self.query(entries), ["1 /first", "total=3 cmd=1 plain=2"])
+
+    def test_paths_and_malformed_commands_are_not_printed(self):
+        entries = [{"display": value} for value in ("/Users/PRIVATE/file", "/\ud800", "/ok:yes a")]
+        self.assertEqual(self.query(entries), ["1 /ok:yes", "total=3 cmd=1 plain=2"])
+
+    def test_codex_history_filters_before_counting_sessions_and_sampling(self):
+        start = int(datetime.fromisoformat("2026-05-01T00:00:00+08:00").timestamp())
+        end = int(datetime.fromisoformat("2026-06-01T00:00:00+08:00").timestamp())
+        entries = [
+            {"ts": start - 1, "session_id": "past", "text": "outside\n" * 310},
+            {"ts": start, "session_id": "a", "text": "first"},
+            {"ts": (end - 1) * 1000, "session_id": "a", "text": "last"},
+            {"ts": "2026-04-30T16:00:00Z", "session_id": "b", "text": "May"},
+            {"ts": end, "session_id": "next", "text": "outside"},
+            {"text": "undated"}, b"{broken",
+        ]
+        self.assertEqual(self.query(entries, "Asia/Shanghai", source="codex", **MAY),
+                         ["total=3 sessions=2", "first", "last", "May"])
+        self.assertEqual(self.query(entries, source="codex"), ["total=6 sessions=4"] + ["outside"] * 300)
 
     def test_inclusive_start_and_exclusive_end(self):
         entries = [
