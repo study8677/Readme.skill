@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,6 +74,26 @@ class ClaudeHistoryTests(unittest.TestCase):
     def test_paths_and_malformed_commands_are_not_printed(self):
         entries = [{"display": value} for value in ("/Users/PRIVATE/file", "/\ud800", "/ok:yes a")]
         self.assertEqual(self.query(entries), ["1 /ok:yes", "total=3 cmd=1 plain=2"])
+
+    @unittest.skipUnless(shutil.which("jq"), "Claude project lookup requires jq")
+    def test_project_lookup_handles_multiple_sessions_and_non_message_rows(self):
+        section = SKILL.read_text(encoding="utf-8").split("### 2.3 ", 1)[1].split("### 2.4 ", 1)[0]
+        snippet, = [block for block in re.findall(r"```bash\n(.*?)\n```", section, re.DOTALL)
+                    if "<encoded>" in block]
+        with tempfile.TemporaryDirectory() as home:
+            project = Path(home) / ".claude/projects/synthetic project"
+            project.mkdir(parents=True)
+            (project / "first.jsonl").write_bytes(b'{}\n{"cwd":null}\n')
+            (project / "second.jsonl").write_bytes(
+                b'{broken\n{"cwd":""}\n{"cwd":"/work/my repo"}\n{"cwd":"/work/other"}\n'
+            )
+            result = subprocess.run(
+                ["bash", "-eu", "-c", snippet.replace("<encoded>", project.name)],
+                env={"PATH": os.environ["PATH"], "HOME": home},
+                capture_output=True, encoding="utf-8", check=True,
+            )
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(result.stdout, "/work/my repo\n")
 
     def test_codex_history_filters_before_counting_sessions_and_sampling(self):
         start = int(datetime.fromisoformat("2026-05-01T00:00:00+08:00").timestamp())

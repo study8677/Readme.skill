@@ -327,17 +327,24 @@ original path itself contains `-`).
 ```bash
 # Top 15 by session-file count
 for d in ~/.claude/projects/*/; do
+  [ -d "$d" ] || continue
   n=$(ls "$d"*.jsonl 2>/dev/null | wc -l | tr -d ' ')
   echo "$n $(basename "$d")"
 done | sort -rn | head -15
 ```
 
-To recover the canonical real path (so you can run `git log` later), read
-the `cwd` field from the first JSONL in each dir:
+For Git attribution, use the first nonempty `cwd` in each project's session files.
+Some sessions start with metadata that has no working directory.
 
 ```bash
-head -1 ~/.claude/projects/<encoded>/*.jsonl 2>/dev/null \
-  | jq -r 'select(.cwd) | .cwd' | head -1
+for session in "$HOME/.claude/projects/<encoded>"/*.jsonl; do
+  [ -f "$session" ] && [ ! -L "$session" ] || continue
+  cwd=$(jq -Rnr 'first(inputs | fromjson? | objects | .cwd | strings | select(length > 0))' "$session") || continue
+  if [ -n "$cwd" ]; then
+    printf '%s\n' "$cwd"
+    break
+  fi
+done
 ```
 
 ### 2.4 计划与 skill 自研
