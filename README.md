@@ -109,7 +109,9 @@ mkdir -p ~/.claude/skills
 test -e ~/.claude/skills/readme-skill || cp -R Readme.skill-2.6.0/skills/readme-skill ~/.claude/skills/readme-skill
 ```
 
-**升级已有的复制目录（可回退）**：如果 `~/.claude/skills/readme-skill` 是指向本地 git 克隆的软链接，请直接在该克隆仓库里更新（例如 `git pull`），不要把软链接替换成复制目录。如果是之前复制安装的目录，先把它移到技能发现目录（`~/.claude/skills/`）之外做备份，再装入新版完整目录，并核对 `SKILL.md` 与 `scripts/year_report.py` 均来自该归档包（Codex 请将下方路径中的 `.claude` 改为 `.codex`）：
+**升级已有的复制目录（可回退）**
+
+如果 `~/.claude/skills/readme-skill` 是指向本地 git 克隆的软链接，请直接在该克隆仓库里更新（例如 `git pull`），不要把软链接替换成复制目录。以下命令先复制并核对归档包里的 `SKILL.md`、`scripts/year_report.py` 与 `scripts/year_demo.json`，再将旧目录移到 `~/.claude/skills/` 之外备份并安装新版。Codex 请将下方路径中的 `.claude` 改为 `.codex`。
 
 ```sh
 release_dir="Readme.skill-2.6.0/skills/readme-skill"
@@ -119,16 +121,28 @@ backup="$HOME/.claude/readme-skill-backup-$(date +%Y%m%d%H%M%S)"
 if [ -L "$target" ]; then
   echo "Symlink detected at $target; update your git clone instead."
 elif [ -d "$target" ]; then
-  test ! -e "$backup" &&
+  test ! -e "$backup" && test ! -L "$backup" &&
+  test -f "$release_dir/SKILL.md" &&
+  test -f "$release_dir/scripts/year_report.py" &&
+  test -f "$release_dir/scripts/year_demo.json" &&
+  stage=$(mktemp -d "$HOME/.claude/readme-skill-stage.XXXXXXXX") &&
+  cp -R "$release_dir" "$stage/new" &&
+  cmp -s "$release_dir/SKILL.md" "$stage/new/SKILL.md" &&
+  cmp -s "$release_dir/scripts/year_report.py" "$stage/new/scripts/year_report.py" &&
+  cmp -s "$release_dir/scripts/year_demo.json" "$stage/new/scripts/year_demo.json" &&
   mv "$target" "$backup" &&
-  cp -R "$release_dir" "$target" &&
-  cmp -s "$release_dir/SKILL.md" "$target/SKILL.md" &&
-  cmp -s "$release_dir/scripts/year_report.py" "$target/scripts/year_report.py" &&
-  echo "Upgraded; previous copy saved at $backup"
+  if mv "$stage/new" "$target"; then
+    rmdir "$stage"
+    echo "Upgraded. Previous copy saved at $backup"
+  else
+    if [ ! -e "$target" ] && [ ! -L "$target" ]; then mv "$backup" "$target"; fi
+    echo "Upgrade failed. Check $target and $backup." >&2
+    false
+  fi
 fi
 ```
 
-本地修改或额外文件都会保留在 `"$backup"` 中，确认新版可用后再按需拷回。如需回退到旧版本，请先确认 `"$backup"` 存在，并将 `"$target"` 移到一旁而非直接删除：
+本地修改或额外文件都会保留在 `"$backup"` 中，确认新版可用后再按需拷回。如需在同一终端回退到旧版本，请先确认 `"$backup"` 存在，并将 `"$target"` 移到一旁而非直接删除。
 
 ```sh
 rollback_aside="$HOME/.claude/readme-skill-rollback-$(date +%Y%m%d%H%M%S)"
@@ -146,10 +160,18 @@ digest = hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()
 sys.exit(digest != "25ecded90f7fbfffa82648416bdad288bcb6c4f1300ed2660909c5eec4ae01da")
 ' "$backup/SKILL.md"; }
 } &&
-test ! -e "$rollback_aside" &&
+test ! -e "$rollback_aside" && test ! -L "$rollback_aside" &&
+test ! -L "$target" &&
 { test ! -e "$target" || mv "$target" "$rollback_aside"; } &&
-mv "$backup" "$target" &&
-echo "Rolled back to $backup (previous install moved to $rollback_aside)"
+if mv "$backup" "$target"; then
+  echo "Restored $target from $backup"
+else
+  if [ -d "$rollback_aside" ] && [ ! -e "$target" ] && [ ! -L "$target" ]; then
+    mv "$rollback_aside" "$target"
+  fi
+  echo "Rollback failed. Check $target and $backup." >&2
+  false
+fi
 ```
 
 v2.5.1 版的技能目录只有 `SKILL.md`。如果备份中没有年报脚本，命令会用 Python 3 校验该文件与 v2.5.1 发布版完全一致，再允许回退。如果 `"$backup"` 不存在、是软链接或缺少预期的技能文件，命令会直接中止且保持 `"$target"` 原样；确认无需保留后再删除备份和回退移出的目录。
