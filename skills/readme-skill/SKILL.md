@@ -801,15 +801,6 @@ as `tempmediaStorage`.
 AG_BRAIN="$HOME/.gemini/antigravity/brain"
 AG_UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
-# Count Antigravity task/session directories; exclude temp/media helper dirs
-find "$AG_BRAIN" -mindepth 1 -maxdepth 1 -type d 2>/dev/null \
-  | grep -E "/$AG_UUID_RE$" | wc -l
-
-# Artifact type breakdown from metadata in task/session directories
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -name '*.metadata.json' -type f 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+\.metadata\.json$" \
-  | xargs -r jq -r '.artifactType // "unknown"' | sort | uniq -c | sort -rn
-
 # Activity by local day and month from metadata updatedAt
 python3 - "$AG_BRAIN" "$AG_UUID_RE" "${WINDOW_REQUESTED:-0}" "${REPORT_START:-}" "${REPORT_END_EXCL:-}" <<'PY'
 from collections import Counter
@@ -821,70 +812,83 @@ import sys
 
 brain, uuid_pattern, window_requested, start, end = sys.argv[1:]
 window = (date.fromisoformat(start), date.fromisoformat(end)) if window_requested == "1" else None
-days = Counter()
-months = Counter()
-for path in Path(brain).glob("*/*.metadata.json"):
-    if not re.fullmatch(uuid_pattern, path.parent.name) or path.parent.is_symlink() or path.is_symlink():
-        continue
-    try:
-        metadata = json.loads(path.read_text(encoding="utf-8"))
-        timestamp = metadata.get("updatedAt") if isinstance(metadata, dict) else None
-        if not isinstance(timestamp, str):
-            continue
-        stamp = datetime.fromisoformat(timestamp[:-1] + "+00:00" if timestamp.endswith("Z") else timestamp)
-        if stamp.tzinfo is None:
-            continue
-        local_day = stamp.astimezone().date()
-    except (OSError, OverflowError, ValueError):
-        continue
-    if window is not None and not window[0] <= local_day < window[1]:
-        continue
-    days[local_day.isoformat()] += 1
-    months[local_day.isoformat()[:7]] += 1
+sys.stdout.reconfigure(errors="backslashreplace")
+days, months, types = Counter(), Counter(), Counter()
+summaries, headings = [], []
+tasks = files = lines = chars = checkboxes = 0
+markdown = re.compile(r"(?:task|implementation_plan|walkthrough)\.md(?:\.resolved(?:\.[0-9]+)?)?")
 
-for label, buckets in (("By day", days), ("By month", months)):
+def in_window(day):
+    return window is None or (day is not None and window[0] <= day < window[1])
+
+def updated_day(stamp):
+    if not isinstance(stamp, str):
+        return None
+    # Normalize fractional seconds for Python 3.9.
+    stamp = re.sub(r"(\.)([0-9]+)(?=Z|[+-])", lambda m: "." + m[2][:6].ljust(6, "0"), stamp)
+    try:
+        value = datetime.fromisoformat(stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp)
+        return value.astimezone().date() if value.tzinfo else None
+    except (OSError, OverflowError, ValueError):
+        return None
+
+# Iterate paths directly so whitespace and quotes in names are preserved.
+for task in Path(brain).glob("*"):
+    if not re.fullmatch(uuid_pattern, task.name) or task.is_symlink() or not task.is_dir():
+        continue
+    active = window is None
+    for path in task.glob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            if path.name.endswith(".metadata.json"):
+                metadata = json.loads(path.read_text(encoding="utf-8-sig"))
+                if not isinstance(metadata, dict):
+                    continue
+                day = updated_day(metadata.get("updatedAt"))
+                if not in_window(day):
+                    continue
+                if day is not None:
+                    days[day.isoformat()] += 1
+                    months[day.isoformat()[:7]] += 1
+                kind = metadata.get("artifactType")
+                types[kind if isinstance(kind, str) else "unknown"] += 1
+                summary = metadata.get("summary")
+                if isinstance(summary, str) and len(summaries) < 200:
+                    summaries.extend(summary.splitlines()[:200 - len(summaries)])
+            elif markdown.fullmatch(path.name):
+                if window and not in_window(datetime.fromtimestamp(path.stat().st_mtime).date()):
+                    continue
+                text = path.read_text(encoding="utf-8")
+                files += 1
+                lines += text.count("\n")
+                chars += len(text)
+                for line in text.splitlines():
+                    if len(headings) < 200 and re.match(r"^#{1,3} ", line):
+                        headings.append(line)
+                    if re.match(r"^- \[[ xX/-]\]", line):
+                        checkboxes += 1
+            else:
+                continue
+            active = True
+        except (OSError, OverflowError, RecursionError, ValueError):
+            continue
+    tasks += int(active)
+
+for label, buckets in (("By day", days), ("By month", months), ("By type", types)):
     print(label)
     for key, count in sorted(buckets.items()):
         print(count, key)
+print(f"antigravity_tasks={tasks}")
+print(f"antigravity_checkboxes={checkboxes}")
+print(f"antigravity_text_files={files}")
+print(f"antigravity_text_lines={lines}")
+print(f"antigravity_text_chars={chars}")
+print(f"antigravity_estimated_token_equivalent={int(chars / 4 + 0.5)}")
+# Topic samples only. Never quote these in the report.
+for line in summaries + headings:
+    print(line)
 PY
-
-# Summaries for topic extraction; do not quote full text in the README
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -name '*.metadata.json' -type f 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+\.metadata\.json$" \
-  | xargs -r jq -r '.summary // empty' | head -200
-
-# Markdown headings for topic extraction
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -type f \
-  \( -name 'task.md' -o -name 'implementation_plan.md' -o -name 'walkthrough.md' \
-     -o -name 'task.md.resolved*' -o -name 'implementation_plan.md.resolved*' \
-     -o -name 'walkthrough.md.resolved*' \) 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+$" \
-  | xargs -r grep -hE '^#{1,3} ' | head -200
-
-# Checkbox volume, useful for task/planning depth
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -type f \
-  \( -name 'task.md' -o -name 'implementation_plan.md' -o -name 'walkthrough.md' \
-     -o -name 'task.md.resolved*' -o -name 'implementation_plan.md.resolved*' \
-     -o -name 'walkthrough.md.resolved*' \) 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+$" \
-  | xargs -r grep -hE '^- \[[ xX/-]\]' | wc -l
-
-# Antigravity text artifact scale. This is NOT billing usage and MUST NOT be
-# merged into Claude/Codex token totals.
-find "$AG_BRAIN" -mindepth 2 -maxdepth 2 -type f \
-  \( -name 'task.md' -o -name 'implementation_plan.md' -o -name 'walkthrough.md' \
-     -o -name 'task.md.resolved*' -o -name 'implementation_plan.md.resolved*' \
-     -o -name 'walkthrough.md.resolved*' \) 2>/dev/null \
-  | grep -E "/$AG_UUID_RE/[^/]+$" \
-  | xargs -r wc -l -m \
-  | awk '
-      $NF != "total" { files++; lines += $1; chars += $2 }
-      END {
-        printf "antigravity_text_files=%d\n", files + 0
-        printf "antigravity_text_lines=%d\n", lines + 0
-        printf "antigravity_text_chars=%d\n", chars + 0
-        printf "antigravity_estimated_token_equivalent=%d\n", int(chars / 4 + 0.5)
-      }'
 ```
 
 Compute:
